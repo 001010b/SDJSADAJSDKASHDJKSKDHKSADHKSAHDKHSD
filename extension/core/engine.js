@@ -1005,7 +1005,7 @@
       if (!isSitePage()) return;
       try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch {}
       const data = root.AISolverAI?.decodeSetup(match[1]);
-      if (!data || !data.k.length) { toast('رابط الإعداد غير صالح'); return; }
+      if (!data || !data.k.length) { openPanel(); setStatus('ما قدرت أقرأ المفتاح من الرابط. تأكد إنك نسخت المفتاح كامل، أو حدّث الأداة لآخر نسخة.', 'bad'); return; }
       openPanel();
       switchTab('solve');
       const yes = h('button', { class: 'primary', type: 'button' }, 'حفظ على هذا الجهاز');

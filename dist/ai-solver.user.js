@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Solver (full)
 // @namespace    ai-solver
-// @version      3.0.0
+// @version      3.0.1
 // @description  يقرأ الصفحة ويحل الأسئلة ويعبّي الخانات بـ Gemini — مع وضع مدرستي.
 // @match        *://*/*
 // @run-at       document-idle
@@ -3545,7 +3545,7 @@
       if (!isSitePage()) return;
       try { history.replaceState(null, '', `${location.pathname}${location.search}`); } catch {}
       const data = root.AISolverAI?.decodeSetup(match[1]);
-      if (!data || !data.k.length) { toast('رابط الإعداد غير صالح'); return; }
+      if (!data || !data.k.length) { openPanel(); setStatus('ما قدرت أقرأ المفتاح من الرابط. تأكد إنك نسخت المفتاح كامل، أو حدّث الأداة لآخر نسخة.', 'bad'); return; }
       openPanel();
       switchTab('solve');
       const yes = h('button', { class: 'primary', type: 'button' }, 'حفظ على هذا الجهاز');
@@ -3615,7 +3615,7 @@
   if (globalThis.__aiSolverUserscript) return;
   globalThis.__aiSolverUserscript = true;
 
-  const VERSION = '3.0.0';
+  const VERSION = '3.0.1';
   const BAKED_KEYS = [];
   const BAKED_SITE = '';
   const gm = typeof GM !== 'undefined' ? GM : null;

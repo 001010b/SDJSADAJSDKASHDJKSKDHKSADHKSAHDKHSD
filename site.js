@@ -24,7 +24,9 @@
   // Version + whether the small loader exists (it needs the site address at build time).
   fetch('dist/version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((info) => {
     if (!info) return;
+    siteVersion = info.version;
     $('ver').textContent = info.version;
+    renderInstalled();
     if (!info.loader) {
       const quick = $('quickInstall');
       quick.setAttribute('aria-disabled', 'true');
@@ -36,6 +38,15 @@
     $('keyStatus').textContent = text;
     $('keyStatus').className = `status ${kind}`;
   }
+
+  let siteVersion = '';
+  const older = (a, b) => {
+    const pa = String(a).split('.').map(Number); const pb = String(b).split('.').map(Number);
+    for (let i = 0; i < 3; i += 1) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0); }
+    return false;
+  };
+  const outdated = (info) => Boolean(info && siteVersion && older(info.version, siteVersion));
+  const UPDATE_MSG = () => `الأداة المثبتة عندك نسخة قديمة. حدّثها أول (${isIOS ? 'ثبّت السكربت من جديد من خطوات الآيفون فوق' : 'نزّل الإضافة من جديد واستبدل ملفاتها، ثم اضغط 🔄 عليها في chrome://extensions'})، بعدها حدّث الصفحة واحفظ المفتاح.`;
 
   function readInstalled() {
     const value = document.documentElement.getAttribute('data-ai-solver');
@@ -49,7 +60,7 @@
     const badge = $('installed');
     if (!info) { badge.hidden = true; return; }
     badge.hidden = false;
-    badge.textContent = `✓ الأداة مثبتة على هذا الجهاز (${info.platform === 'extension' ? 'إضافة' : 'سكربت'} ${info.version})${info.keys ? ` · ${info.keys} مفتاح` : ' · باقي المفتاح'}`;
+    badge.textContent = `✓ الأداة مثبتة على هذا الجهاز (${info.platform === 'extension' ? 'إضافة' : 'سكربت'} ${info.version})${info.keys ? ` · ${info.keys} مفتاح` : ' · باقي المفتاح'}${outdated(info) ? ` · ⚠ فيه تحديث ${siteVersion}` : ''}`;
   }
   document.addEventListener('ai-solver-ready', renderInstalled);
   new MutationObserver(renderInstalled).observe(document.documentElement, { attributes: true, attributeFilter: ['data-ai-solver'] });
@@ -75,6 +86,7 @@
       setStatus('ثبّت الأداة على هذا الجهاز أول (الخطوات فوق)، بعدها ارجع لهذي الصفحة واضغط حفظ.', 'bad');
       return;
     }
+    if (outdated(readInstalled())) { setStatus(UPDATE_MSG(), 'bad'); return; }
     $('keys').value = '';
     setStatus('افتحت لك نافذة الأداة: اضغط «حفظ على هذا الجهاز» فيها.', 'ok');
     // The installed extension/userscript picks the keys up from the address fragment.
