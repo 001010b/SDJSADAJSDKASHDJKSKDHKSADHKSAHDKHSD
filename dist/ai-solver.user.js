@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Solver (full)
 // @namespace    ai-solver
-// @version      3.0.3
+// @version      3.0.4
 // @description  يقرأ الصفحة ويحل الأسئلة ويعبّي الخانات بـ Gemini — مع وضع مدرستي.
 // @match        *://*/*
 // @run-at       document-idle
@@ -2311,6 +2311,8 @@
   const SUBMIT_NOT_RE = /تم\s|غير\s|لم\s|إلغاء|الغاء|حالة|موعد|تاريخ|المسلم|المرسل|سجل|رسالة|رسائل|بريد|إشعار|اشعار|تقرير|طباعة|تحميل|السابق|cancel|status|message|print|download|previous/i;
   const NEXT_WORD_RE = /(?:^|[\s/-])و?(?:التالي|التالى|التالية|متابعة|تابع|استمرار|استمر)(?:$|[\s/-])|^(?:next|next (?:question|page)|continue|save (?:and|&) (?:next|continue))$/i;
   const NEXT_NOT_RE = /السابق|previous|prev\b|back|رجوع|عودة|الدرس التالي|الوحدة التالية|الواجب التالي/i;
+  const BACK_WORD_RE = /^(?:عودة|العودة|عوده|العوده|رجوع|الرجوع|ارجع|إرجع|رجوع للخلف|العودة للخلف)(?:$|\s+(?:لل|إلى\s+ال|الى\s+ال|ل)?(?:واجبات|الواجبات|قائمة|القائمة|الرئيسية|صفحة|الصفحة|المهام|الدروس|التقييمات|خلف|السابق))|^(?:back|go back|return|back to (?:list|assignments|home))$/i;
+  const DISMISS_WORD_RE = /^(?:إغلاق|اغلاق|أغلق|اغلق|إغلاق النافذة|حسنا|حسناً|حسنًا|تم|تمام|موافق|شكرا|شكراً|متابعة|close|ok|okay|got it|dismiss|×|✕|✖|x)$/i;
   const SAVE_WORD_RE = /^(?:حفظ|احفظ|حفظ الإجابة|حفظ الاجابة|حفظ الإجابات|حفظ الاجابات|حفظ الحل|حفظ التغييرات|حفظ مؤقت|save|save answers?|save progress)$/i;
   const CONFIRM_WORD_RE = /(?:^|\s)(?:نعم|تأكيد|تاكيد|أكد|اكد|موافق|تسليم|سلّم|سلم|إرسال|ارسال|متأكد|متاكد|إظهار|اظهار|استمرار|ok|okay|yes|confirm|submit|continue)(?:$|\s|[،,!.])/i;
   const CONFIRM_NOT_RE = /^(?:لا|إلغاء|الغاء|رجوع|عودة|إغلاق|اغلاق|no|cancel|close|back)$|إلغاء|الغاء|cancel/i;
@@ -2341,7 +2343,7 @@
       if (raw.length > 200) continue;
       const text = norm(raw, 60);
       if (!text || text.length > 45) continue;
-      if (!SUBMIT_WORD_RE.test(text) && !NEXT_WORD_RE.test(text) && !CONFIRM_WORD_RE.test(text) && !SAVE_WORD_RE.test(text) && !START_RE.test(text)) continue;
+      if (!SUBMIT_WORD_RE.test(text) && !NEXT_WORD_RE.test(text) && !CONFIRM_WORD_RE.test(text) && !SAVE_WORD_RE.test(text) && !BACK_WORD_RE.test(text) && !DISMISS_WORD_RE.test(text) && !START_RE.test(text)) continue;
       try {
         if (getComputedStyle(el).cursor !== 'pointer') continue;
         const up = parentOf(el);
@@ -2355,7 +2357,7 @@
   function findActionsLocal() {
     refreshRoots();
     actionEls = [];
-    const out = { start: [], next: [], submit: [], confirm: [], save: [], disabled: [] };
+    const out = { start: [], next: [], submit: [], confirm: [], save: [], back: [], dismiss: [], disabled: [] };
     const seen = [];
     const base = qsa(ACTION_CLICK_SEL);
     const extra = pointerActions().filter((el) => !base.some((other) => other === el || other.contains(el) || el.contains(other)));
@@ -2365,13 +2367,15 @@
       const label = actionLabel(el);
       const meta = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('name') || ''}`.toLowerCase();
       if (label.length > 45 || label.split(/\s+/).length > 6) continue;
-      if (!label && !/submit|finish|next/.test(meta)) continue;
+      if (!label && !/submit|finish|next|close|dismiss/.test(meta)) continue;
       const inModal = Boolean(el.closest(MODAL_SEL));
       let kind = '';
-      if (inModal && label && CONFIRM_WORD_RE.test(label) && !CONFIRM_NOT_RE.test(label)) kind = 'confirm';
+      if (inModal && ((label && DISMISS_WORD_RE.test(label) && !/^(?:موافق|ok|okay|متابعة)$/i.test(label)) || (!label && /close|dismiss/.test(meta)))) kind = 'dismiss';
+      else if (inModal && label && CONFIRM_WORD_RE.test(label) && !CONFIRM_NOT_RE.test(label)) kind = 'confirm';
       else if (label && NEXT_WORD_RE.test(label) && !NEXT_NOT_RE.test(label)) kind = 'next';
       else if (label && SUBMIT_WORD_RE.test(label) && !SUBMIT_NOT_RE.test(label)) kind = 'submit';
       else if (label && SAVE_WORD_RE.test(label)) kind = 'save';
+      else if (label && BACK_WORD_RE.test(label) && !inModal) kind = 'back';
       else if (!label && /submit|finish/.test(meta) && !/submitted|unsubmit/.test(meta)) kind = 'submit';
       else if (!label && /(?:^|[\s_-])next(?:$|[\s_-])/.test(meta)) kind = 'next';
       if (START_RE.test(label) && !NOT_START_RE.test(label)) {
@@ -2401,7 +2405,7 @@
       else out[kind].push(entry);
     }
     // Lowest on the page first: the final submit/next button usually sits at the bottom.
-    for (const kind of ['next', 'submit', 'save']) out[kind].sort((a, b) => b.y - a.y);
+    for (const kind of ['next', 'submit', 'save', 'back']) out[kind].sort((a, b) => b.y - a.y);
     return out;
   }
 
@@ -2565,7 +2569,7 @@
       const replies = await Promise.all(links.map((link) => link.request({ kind: 'actions' }, 5000)));
       replies.forEach((reply, frame) => {
         if (!reply) return;
-        for (const kind of ['start', 'next', 'submit', 'confirm', 'save', 'disabled']) {
+        for (const kind of ['start', 'next', 'submit', 'confirm', 'save', 'back', 'dismiss', 'disabled']) {
           for (const entry of reply[kind] || []) out[kind].push({ ...entry, frame });
         }
       });
@@ -3405,7 +3409,7 @@
           }
         }
         const actions = await P.findActions();
-        lines.push(`أزرار مكتشفة: تسليم[${actions.submit.map((a) => a.label).join(' | ')}] التالي[${actions.next.map((a) => a.label).join(' | ')}] حفظ[${(actions.save || []).map((a) => a.label).join(' | ')}] مقفلة[${(actions.disabled || []).map((a) => a.label).join(' | ')}] بدء[${actions.start.length}]`);
+        lines.push(`أزرار مكتشفة: تسليم[${actions.submit.map((a) => a.label).join(' | ')}] التالي[${actions.next.map((a) => a.label).join(' | ')}] عودة[${(actions.back || []).map((a) => a.label).join(' | ')}] حفظ[${(actions.save || []).map((a) => a.label).join(' | ')}] مقفلة[${(actions.disabled || []).map((a) => a.label).join(' | ')}] بدء[${actions.start.length}]`);
         lines.push(await P.describe());
         text = lines.filter(Boolean).join('\n');
       } catch (error) {
@@ -3494,6 +3498,8 @@
 
     async function waitForChange(beforeUrl, timeout = 12000) {
       const started = Date.now();
+      const textNow = () => { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } };
+      const textBefore = textNow();
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.body, { subtree: true, childList: true }); } catch {}
@@ -3502,6 +3508,7 @@
           await sleep(250);
           if (location.href !== beforeUrl) return true;
           if (mutations > 40 && Date.now() - started > 800) return true;
+          if (mutations > 0 && Date.now() - started > 600 && textNow() !== textBefore) return true;
         }
         return false;
       } finally {
@@ -3547,6 +3554,17 @@
       return { type: 'unknown', actions };
     }
 
+    // «تم إرسال الاختبار بنجاح» + «إغلاق»: close such windows; nothing happens if there are none.
+    async function closeNotices(run) {
+      for (let i = 0; i < 3; i += 1) {
+        const actions = await P.findActions();
+        if (!actions.dismiss?.length) return;
+        runStatus(`أسكّر النافذة («${short(actions.dismiss[0].label, 20)}»)…`, run);
+        await P.clickAction(actions.dismiss[0]);
+        await sleep(900);
+      }
+    }
+
     async function leaveHomework(done) {
       const run = await getRun();
       if (!run) return 'stop';
@@ -3555,6 +3573,20 @@
       run.current = null;
       await saveRun(run);
       await sleep(1500);
+      // Many sites show the result with a «عودة» button that leads back to the list
+      // (often without changing the address): press it first.
+      await settle(5000, 700);
+      await closeNotices(run);
+      const actions = await P.findActions();
+      if (actions.back?.length) {
+        runStatus(`أضغط «${short(actions.back[0].label, 25)}»…`, run);
+        const before = location.href;
+        await P.clickAction(actions.back[0]);
+        await waitForChange(before, 8000);
+        await settle();
+        if (!(await getRun())) return 'stop';
+        if (location.href !== before) return 'next';
+      }
       if (!run.listUrl) {
         await stopRun(done ? 'خلصت هذا الواجب ✓ (شغّل الوضع من صفحة الواجبات عشان يكمل على الباقي).' : 'توقف.');
         return 'stop';
@@ -3663,7 +3695,7 @@
             if (choice === 'stop') { await stopRun(); return 'stop'; }
             return leaveHomework(true);
           }
-          const go = await countdown(6, short(target.label, 30));
+          const go = await countdown(2, short(target.label, 30));
           if (!(await getRun())) return 'stop';
           if (!go) {
             const choice = await waitForUser({ title: 'وقفت التسليم', detail: 'سلّم بنفسك إذا تبي، بعدها اضغط «كمّلت — تابع».', buttons: ['continue', 'stop'] });
@@ -3755,6 +3787,7 @@
             continue;
           }
           unknown += 1;
+          await closeNotices(run);
           // Back on the list with nothing left to open: the job is done.
           if (run.listUrl && location.href === run.listUrl && unknown >= 2) { await finishRun(); break; }
           if (unknown < 3) { await sleep(2500); continue; }
@@ -3853,7 +3886,7 @@
   if (globalThis.__aiSolverUserscript) return;
   globalThis.__aiSolverUserscript = true;
 
-  const VERSION = '3.0.3';
+  const VERSION = '3.0.4';
   const BAKED_KEYS = [];
   const BAKED_SITE = '';
   const gm = typeof GM !== 'undefined' ? GM : null;

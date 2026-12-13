@@ -764,7 +764,7 @@
           }
         }
         const actions = await P.findActions();
-        lines.push(`أزرار مكتشفة: تسليم[${actions.submit.map((a) => a.label).join(' | ')}] التالي[${actions.next.map((a) => a.label).join(' | ')}] حفظ[${(actions.save || []).map((a) => a.label).join(' | ')}] مقفلة[${(actions.disabled || []).map((a) => a.label).join(' | ')}] بدء[${actions.start.length}]`);
+        lines.push(`أزرار مكتشفة: تسليم[${actions.submit.map((a) => a.label).join(' | ')}] التالي[${actions.next.map((a) => a.label).join(' | ')}] عودة[${(actions.back || []).map((a) => a.label).join(' | ')}] حفظ[${(actions.save || []).map((a) => a.label).join(' | ')}] مقفلة[${(actions.disabled || []).map((a) => a.label).join(' | ')}] بدء[${actions.start.length}]`);
         lines.push(await P.describe());
         text = lines.filter(Boolean).join('\n');
       } catch (error) {
@@ -853,6 +853,8 @@
 
     async function waitForChange(beforeUrl, timeout = 12000) {
       const started = Date.now();
+      const textNow = () => { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } };
+      const textBefore = textNow();
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.body, { subtree: true, childList: true }); } catch {}
@@ -861,6 +863,7 @@
           await sleep(250);
           if (location.href !== beforeUrl) return true;
           if (mutations > 40 && Date.now() - started > 800) return true;
+          if (mutations > 0 && Date.now() - started > 600 && textNow() !== textBefore) return true;
         }
         return false;
       } finally {
@@ -906,6 +909,17 @@
       return { type: 'unknown', actions };
     }
 
+    // «تم إرسال الاختبار بنجاح» + «إغلاق»: close such windows; nothing happens if there are none.
+    async function closeNotices(run) {
+      for (let i = 0; i < 3; i += 1) {
+        const actions = await P.findActions();
+        if (!actions.dismiss?.length) return;
+        runStatus(`أسكّر النافذة («${short(actions.dismiss[0].label, 20)}»)…`, run);
+        await P.clickAction(actions.dismiss[0]);
+        await sleep(900);
+      }
+    }
+
     async function leaveHomework(done) {
       const run = await getRun();
       if (!run) return 'stop';
@@ -914,6 +928,20 @@
       run.current = null;
       await saveRun(run);
       await sleep(1500);
+      // Many sites show the result with a «عودة» button that leads back to the list
+      // (often without changing the address): press it first.
+      await settle(5000, 700);
+      await closeNotices(run);
+      const actions = await P.findActions();
+      if (actions.back?.length) {
+        runStatus(`أضغط «${short(actions.back[0].label, 25)}»…`, run);
+        const before = location.href;
+        await P.clickAction(actions.back[0]);
+        await waitForChange(before, 8000);
+        await settle();
+        if (!(await getRun())) return 'stop';
+        if (location.href !== before) return 'next';
+      }
       if (!run.listUrl) {
         await stopRun(done ? 'خلصت هذا الواجب ✓ (شغّل الوضع من صفحة الواجبات عشان يكمل على الباقي).' : 'توقف.');
         return 'stop';
@@ -1022,7 +1050,7 @@
             if (choice === 'stop') { await stopRun(); return 'stop'; }
             return leaveHomework(true);
           }
-          const go = await countdown(6, short(target.label, 30));
+          const go = await countdown(2, short(target.label, 30));
           if (!(await getRun())) return 'stop';
           if (!go) {
             const choice = await waitForUser({ title: 'وقفت التسليم', detail: 'سلّم بنفسك إذا تبي، بعدها اضغط «كمّلت — تابع».', buttons: ['continue', 'stop'] });
@@ -1114,6 +1142,7 @@
             continue;
           }
           unknown += 1;
+          await closeNotices(run);
           // Back on the list with nothing left to open: the job is done.
           if (run.listUrl && location.href === run.listUrl && unknown >= 2) { await finishRun(); break; }
           if (unknown < 3) { await sleep(2500); continue; }

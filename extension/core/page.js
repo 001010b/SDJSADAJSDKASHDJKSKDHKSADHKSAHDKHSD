@@ -1721,6 +1721,8 @@
   const SUBMIT_NOT_RE = /تم\s|غير\s|لم\s|إلغاء|الغاء|حالة|موعد|تاريخ|المسلم|المرسل|سجل|رسالة|رسائل|بريد|إشعار|اشعار|تقرير|طباعة|تحميل|السابق|cancel|status|message|print|download|previous/i;
   const NEXT_WORD_RE = /(?:^|[\s/-])و?(?:التالي|التالى|التالية|متابعة|تابع|استمرار|استمر)(?:$|[\s/-])|^(?:next|next (?:question|page)|continue|save (?:and|&) (?:next|continue))$/i;
   const NEXT_NOT_RE = /السابق|previous|prev\b|back|رجوع|عودة|الدرس التالي|الوحدة التالية|الواجب التالي/i;
+  const BACK_WORD_RE = /^(?:عودة|العودة|عوده|العوده|رجوع|الرجوع|ارجع|إرجع|رجوع للخلف|العودة للخلف)(?:$|\s+(?:لل|إلى\s+ال|الى\s+ال|ل)?(?:واجبات|الواجبات|قائمة|القائمة|الرئيسية|صفحة|الصفحة|المهام|الدروس|التقييمات|خلف|السابق))|^(?:back|go back|return|back to (?:list|assignments|home))$/i;
+  const DISMISS_WORD_RE = /^(?:إغلاق|اغلاق|أغلق|اغلق|إغلاق النافذة|حسنا|حسناً|حسنًا|تم|تمام|موافق|شكرا|شكراً|متابعة|close|ok|okay|got it|dismiss|×|✕|✖|x)$/i;
   const SAVE_WORD_RE = /^(?:حفظ|احفظ|حفظ الإجابة|حفظ الاجابة|حفظ الإجابات|حفظ الاجابات|حفظ الحل|حفظ التغييرات|حفظ مؤقت|save|save answers?|save progress)$/i;
   const CONFIRM_WORD_RE = /(?:^|\s)(?:نعم|تأكيد|تاكيد|أكد|اكد|موافق|تسليم|سلّم|سلم|إرسال|ارسال|متأكد|متاكد|إظهار|اظهار|استمرار|ok|okay|yes|confirm|submit|continue)(?:$|\s|[،,!.])/i;
   const CONFIRM_NOT_RE = /^(?:لا|إلغاء|الغاء|رجوع|عودة|إغلاق|اغلاق|no|cancel|close|back)$|إلغاء|الغاء|cancel/i;
@@ -1751,7 +1753,7 @@
       if (raw.length > 200) continue;
       const text = norm(raw, 60);
       if (!text || text.length > 45) continue;
-      if (!SUBMIT_WORD_RE.test(text) && !NEXT_WORD_RE.test(text) && !CONFIRM_WORD_RE.test(text) && !SAVE_WORD_RE.test(text) && !START_RE.test(text)) continue;
+      if (!SUBMIT_WORD_RE.test(text) && !NEXT_WORD_RE.test(text) && !CONFIRM_WORD_RE.test(text) && !SAVE_WORD_RE.test(text) && !BACK_WORD_RE.test(text) && !DISMISS_WORD_RE.test(text) && !START_RE.test(text)) continue;
       try {
         if (getComputedStyle(el).cursor !== 'pointer') continue;
         const up = parentOf(el);
@@ -1765,7 +1767,7 @@
   function findActionsLocal() {
     refreshRoots();
     actionEls = [];
-    const out = { start: [], next: [], submit: [], confirm: [], save: [], disabled: [] };
+    const out = { start: [], next: [], submit: [], confirm: [], save: [], back: [], dismiss: [], disabled: [] };
     const seen = [];
     const base = qsa(ACTION_CLICK_SEL);
     const extra = pointerActions().filter((el) => !base.some((other) => other === el || other.contains(el) || el.contains(other)));
@@ -1775,13 +1777,15 @@
       const label = actionLabel(el);
       const meta = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('name') || ''}`.toLowerCase();
       if (label.length > 45 || label.split(/\s+/).length > 6) continue;
-      if (!label && !/submit|finish|next/.test(meta)) continue;
+      if (!label && !/submit|finish|next|close|dismiss/.test(meta)) continue;
       const inModal = Boolean(el.closest(MODAL_SEL));
       let kind = '';
-      if (inModal && label && CONFIRM_WORD_RE.test(label) && !CONFIRM_NOT_RE.test(label)) kind = 'confirm';
+      if (inModal && ((label && DISMISS_WORD_RE.test(label) && !/^(?:موافق|ok|okay|متابعة)$/i.test(label)) || (!label && /close|dismiss/.test(meta)))) kind = 'dismiss';
+      else if (inModal && label && CONFIRM_WORD_RE.test(label) && !CONFIRM_NOT_RE.test(label)) kind = 'confirm';
       else if (label && NEXT_WORD_RE.test(label) && !NEXT_NOT_RE.test(label)) kind = 'next';
       else if (label && SUBMIT_WORD_RE.test(label) && !SUBMIT_NOT_RE.test(label)) kind = 'submit';
       else if (label && SAVE_WORD_RE.test(label)) kind = 'save';
+      else if (label && BACK_WORD_RE.test(label) && !inModal) kind = 'back';
       else if (!label && /submit|finish/.test(meta) && !/submitted|unsubmit/.test(meta)) kind = 'submit';
       else if (!label && /(?:^|[\s_-])next(?:$|[\s_-])/.test(meta)) kind = 'next';
       if (START_RE.test(label) && !NOT_START_RE.test(label)) {
@@ -1811,7 +1815,7 @@
       else out[kind].push(entry);
     }
     // Lowest on the page first: the final submit/next button usually sits at the bottom.
-    for (const kind of ['next', 'submit', 'save']) out[kind].sort((a, b) => b.y - a.y);
+    for (const kind of ['next', 'submit', 'save', 'back']) out[kind].sort((a, b) => b.y - a.y);
     return out;
   }
 
@@ -1975,7 +1979,7 @@
       const replies = await Promise.all(links.map((link) => link.request({ kind: 'actions' }, 5000)));
       replies.forEach((reply, frame) => {
         if (!reply) return;
-        for (const kind of ['start', 'next', 'submit', 'confirm', 'save', 'disabled']) {
+        for (const kind of ['start', 'next', 'submit', 'confirm', 'save', 'back', 'dismiss', 'disabled']) {
           for (const entry of reply[kind] || []) out[kind].push({ ...entry, frame });
         }
       });

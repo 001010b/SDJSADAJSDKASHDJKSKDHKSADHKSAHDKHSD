@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Solver",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "description": "يقرأ الصفحة كاملة ويحل الأسئلة ويعبّي الخانات بـ Gemini. مع وضع مدرستي للحل التلقائي.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "activeTab", "scripting"],
