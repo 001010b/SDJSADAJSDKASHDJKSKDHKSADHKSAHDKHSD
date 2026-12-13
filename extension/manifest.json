@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "AI Solver",
+  "version": "3.0.0",
+  "description": "يقرأ الصفحة كاملة ويحل الأسئلة ويعبّي الخانات بـ Gemini. مع وضع مدرستي للحل التلقائي.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["core/ai.js", "core/page.js", "core/engine.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    }
+  ],
+  "action": {
+    "default_title": "AI Solver — حل الصفحة (Ctrl+Shift+U)",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+  },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "options_page": "options.html",
+  "commands": {
+    "open-panel": {
+      "suggested_key": { "default": "Ctrl+Shift+U", "mac": "Command+Shift+U" },
+      "description": "افتح AI Solver وحل الصفحة"
+    }
+  }
+}

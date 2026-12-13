@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Solver — الإعدادات</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <header class="top">
+      <img src="icons/48.png" alt="" width="40" height="40">
+      <div>
+        <h1>AI Solver</h1>
+        <p class="muted">الإعدادات تنحفظ في هذا المتصفح بس. المفاتيح ما تطلع إلا لـ Google Gemini.</p>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>مفاتيح Gemini</h2>
+      <p class="muted">المفتاح مجاني من <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. تقدر تحط أكثر من مفتاح: إذا واحد وصل للحد ينتقل للي بعده تلقائي.</p>
+      <ul id="keys" class="keys"></ul>
+      <label class="field">
+        <span>إضافة مفاتيح (الصق مفتاح أو أكثر، كل واحد بسطر)</span>
+        <textarea id="newKeys" rows="3" dir="ltr" spellcheck="false" placeholder="AIza..."></textarea>
+      </label>
+      <div class="row">
+        <button id="addKeys" class="primary">إضافة</button>
+        <button id="test" class="ghost">اختبار الاتصال</button>
+        <button id="resetHealth" class="ghost">إعادة تفعيل المفاتيح الموقوفة</button>
+      </div>
+      <p id="keyStatus" class="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>الذكاء</h2>
+      <label class="field">
+        <span>النموذج</span>
+        <input id="model" type="text" dir="ltr" list="models">
+        <datalist id="models"></datalist>
+      </label>
+      <label class="field">
+        <span>مستوى التفكير</span>
+        <select id="thinking">
+          <option value="high">أدق (أبطأ شوي)</option>
+          <option value="medium">متوازن</option>
+          <option value="low">سريع</option>
+        </select>
+      </label>
+      <div id="switches"></div>
+    </section>
+
+    <section class="card">
+      <h2>نقل الإعداد للآيفون والآيباد</h2>
+      <p class="muted">بعد ما ترفع AI Solver على GitHub، حط رابط الموقع هنا وسوّ «رابط إعداد». افتحه مرة وحدة من Safari في الآيفون أو الآيباد (بعد تثبيت السكربت)، ويحفظ نفس المفاتيح هناك.</p>
+      <label class="field">
+        <span>رابط موقع AI Solver</span>
+        <input id="siteUrl" type="text" dir="ltr" placeholder="https://username.github.io/ai-solver/">
+      </label>
+      <div class="row">
+        <button id="makeLink" class="primary">إنشاء رابط إعداد</button>
+        <button id="copyLink" class="ghost" disabled>نسخ</button>
+      </div>
+      <textarea id="setupLink" rows="3" dir="ltr" readonly hidden></textarea>
+      <p class="warn">⚠️ الرابط فيه مفاتيحك. أرسله لنفسك بس (AirDrop أو ملاحظات)، لا تنشره.</p>
+    </section>
+
+    <p class="muted center">AI Solver <span id="version"></span> · الاختصار: Ctrl+Shift+U · تقدر تغيّره من chrome://extensions/shortcuts</p>
+  </main>
+  <script src="core/ai.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

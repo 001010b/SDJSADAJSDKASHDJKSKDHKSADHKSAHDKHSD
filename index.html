@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="ai-solver-site" content="1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>AI Solver</title>
+  <link rel="icon" href="extension/icons/32.png">
+  <link rel="apple-touch-icon" href="extension/icons/128.png">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <img src="extension/icons/128.png" alt="" width="64" height="64">
+      <h1>AI Solver</h1>
+      <p>يقرأ الصفحة كاملة، يحل الأسئلة، ويعبّي الخانات عنك. على اللابتوب والآيفون والآيباد.</p>
+      <div id="installed" class="badge" hidden></div>
+    </header>
+
+    <nav class="seg" role="tablist">
+      <button type="button" data-device="laptop" class="on">اللابتوب</button>
+      <button type="button" data-device="ios">آيفون / آيباد</button>
+    </nav>
+
+    <section class="card" data-panel="laptop">
+      <h2>التثبيت على Chrome أو Edge</h2>
+      <ol class="steps">
+        <li>
+          <b>حمّل الإضافة</b>
+          <a class="btn primary" href="dist/ai-solver-extension.zip" download>تحميل AI Solver (zip)</a>
+        </li>
+        <li><b>فك الضغط</b> عن الملف (كليك يمين ← استخراج الكل). بيطلع لك مجلد <code>AI-Solver-extension</code>.</li>
+        <li>
+          <b>افتح صفحة الإضافات</b> بنسخ هذا الرابط ولصقه في شريط العنوان:
+          <div class="copyline"><code id="extUrl">chrome://extensions</code><button type="button" class="btn ghost" data-copy="extUrl">نسخ</button></div>
+          <small>في Edge استخدم <code>edge://extensions</code></small>
+        </li>
+        <li><b>فعّل «وضع المطوّر»</b> (Developer mode) من أعلى الصفحة.</li>
+        <li><b>اضغط «تحميل إضافة غير مضغوطة»</b> (Load unpacked) واختر المجلد <code>AI-Solver-extension</code>.</li>
+        <li><b>حط مفتاح Gemini</b> في صفحة الإعدادات اللي تفتح لك تلقائي. مرة وحدة بس.</li>
+      </ol>
+      <p class="muted">بعدها في أي صفحة: اضغط الزر العائم ✦ أو <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd>.</p>
+    </section>
+
+    <section class="card" data-panel="ios" hidden>
+      <h2>التثبيت على Safari</h2>
+      <ol class="steps">
+        <li>
+          <b>ثبّت تطبيق Userscripts</b> (مجاني) من App Store.
+          <a class="btn ghost" href="https://apps.apple.com/app/userscripts/id1463298887" target="_blank" rel="noopener">فتح App Store</a>
+        </li>
+        <li><b>فعّله في Safari:</b> الإعدادات ← التطبيقات ← Safari ← الامتدادات ← Userscripts ← شغّله واختر «السماح» لكل المواقع.</li>
+        <li>
+          <b>ثبّت AI Solver:</b>
+          <a class="btn primary" id="quickInstall" href="dist/ai-solver-loader.user.js">تثبيت سريع</a>
+          <small>بتفتح صفحة فيها كود، هذا طبيعي. اضغط زر الامتدادات في شريط Safari (<b>ᴬA</b> أو 🧩) ← Userscripts ← <b>Install</b>.</small>
+        </li>
+        <li>
+          <b>إذا التثبيت فشل</b> استخدم الطريقة الثانية:
+          <a class="btn ghost" href="dist/ai-solver.user.js" download="AI-Solver.user.js">تحميل الملف</a>
+          <small>بعد التحميل: افتح تطبيق «الملفات» ← التنزيلات ← اضغط مطوّل على <code>AI-Solver.user.js</code> ← نقل ← اختر مجلد Userscripts. (هذي الطريقة ما تتأثر بطول الكود أبد.)</small>
+        </li>
+        <li><b>حط مفتاحك</b> من القسم اللي تحت، أو افتح «رابط الإعداد» اللي سويته من اللابتوب.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>المفتاح (مرة وحدة لكل جهاز)</h2>
+      <p class="muted">المفتاح مجاني من <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. الحفظ يصير على جهازك داخل الأداة نفسها، وهذي الصفحة ما ترسل شي لأي مكان.</p>
+      <label class="field">
+        <span>مفتاح Gemini (تقدر تحط أكثر من واحد، كل واحد بسطر)</span>
+        <textarea id="keys" rows="3" dir="ltr" spellcheck="false" autocomplete="off" placeholder="AIza..."></textarea>
+      </label>
+      <div class="row">
+        <button type="button" id="saveHere" class="btn primary">حفظ على هذا الجهاز</button>
+        <button type="button" id="makeLink" class="btn ghost">رابط لجهاز ثاني</button>
+      </div>
+      <p id="keyStatus" class="status"></p>
+      <div id="linkBox" hidden>
+        <textarea id="link" rows="3" dir="ltr" readonly></textarea>
+        <div class="row"><button type="button" class="btn ghost" data-copy="link">نسخ الرابط</button></div>
+        <p class="warn">⚠️ الرابط فيه مفتاحك. أرسله لنفسك بس (AirDrop أو الملاحظات) وافتحه على الجهاز الثاني بعد تثبيت الأداة.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>وش يسوي؟</h2>
+      <ul class="features">
+        <li><b>حل الصفحة:</b> يمر على الصفحة كاملة (حتى اللي تحت، والإطارات، والصور، والمعادلات) ويعبّي كل أنواع الخانات: اختيار، صح وخطأ، قوائم منسدلة، كتابة، مقالية، ترتيب وسحب.</li>
+        <li><b>وضع مدرستي:</b> من صفحة الواجبات يفتح كل واجب ما انحل، يحله ويعبيه ويسلّمه، وينتقل للي بعده. إذا فيه شي ما قدر عليه يوقف لك تكمله.</li>
+        <li><b>اسأل:</b> لخّص، اشرح، أو اسأل أي سؤال عن الصفحة.</li>
+        <li><b>أكثر من مفتاح:</b> إذا واحد وصل للحد ينتقل للي بعده، وإذا النموذج مشغول يجرب البديل تلقائي.</li>
+      </ul>
+    </section>
+
+    <footer class="muted">AI Solver <span id="ver"></span> · ما فيه سيرفر ولا حسابات: الأداة تكلّم Gemini مباشرة من جهازك.</footer>
+  </main>
+  <script src="extension/core/ai.js"></script>
+  <script src="site.js"></script>
+</body>
+</html>
