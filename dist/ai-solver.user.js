@@ -59,7 +59,7 @@
     const out = [];
     for (const item of raw) {
       const key = String(item || '').trim().replace(/^["'`]+|["'`]+$/g, '');
-      if (!/^[A-Za-z0-9_-]{30,120}$/.test(key) || out.includes(key)) continue;
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{29,250}$/.test(key) || out.includes(key)) continue;
       out.push(key);
       if (out.length >= MAX_KEYS) break;
     }

@@ -88,7 +88,7 @@
   $('addKeys').addEventListener('click', async () => {
     const added = await ai.addKeys($('newKeys').value);
     $('newKeys').value = '';
-    setStatus(added ? `تمت إضافة ${added} مفتاح ✓` : 'ما لقيت مفتاح جديد صحيح. مفتاح Gemini يبدأ عادة بـ AIza.', added ? 'ok' : 'bad');
+    setStatus(added ? `تمت إضافة ${added} مفتاح ✓` : 'ما لقيت مفتاح جديد صحيح. انسخ المفتاح كامل من Google AI Studio (يبدأ بـ AQ. أو AIza).', added ? 'ok' : 'bad');
     render();
   });
   $('test').addEventListener('click', async () => {

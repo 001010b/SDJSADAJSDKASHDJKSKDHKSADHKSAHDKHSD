@@ -40,7 +40,7 @@ function readPrivate() {
     if (!line || line.startsWith('#')) continue;
     const siteMatch = /^site\s*[:=]\s*(\S+)/i.exec(line);
     if (siteMatch) { site = normalizeSite(siteMatch[1]); continue; }
-    for (const part of line.split(/[\s,;]+/)) if (/^[A-Za-z0-9_-]{30,120}$/.test(part) && !keys.includes(part)) keys.push(part);
+    for (const part of line.split(/[\s,;]+/)) if (/^[A-Za-z0-9][A-Za-z0-9._-]{29,250}$/.test(part) && !keys.includes(part)) keys.push(part);
   }
   return { keys, site };
 }
@@ -191,7 +191,7 @@ function keysFile(keys, site) {
 // ---------------------------------------------------------------- build
 fs.mkdirSync(DIST, { recursive: true });
 const publicKeys = read(path.join(EXT, 'keys.local.js'));
-if (/AIza[0-9A-Za-z_-]{20,}/.test(publicKeys)) {
+if (/AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z._-]{20,}/.test(publicKeys)) {
   console.error('✖ extension/keys.local.js has a key in it. Empty it before building the public copy (put keys in private/keys.txt instead).');
   process.exit(1);
 }
