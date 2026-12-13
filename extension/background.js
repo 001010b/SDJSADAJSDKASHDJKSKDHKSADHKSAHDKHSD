@@ -71,6 +71,7 @@ async function handle(message, sender) {
     case 'solve': return keepAlive(() => ai.solve(message.page || {}));
     case 'chat': return keepAlive(() => ai.chat(message.request || {}));
     case 'test': return keepAlive(() => ai.test());
+    case 'clear-memory': return ai.clearMemory();
     case 'import-setup': return ai.importSetup(message.data || {});
     case 'fetch-image': return fetchImage(message.url);
     case 'capture': {

@@ -18,7 +18,7 @@
   const NONCE_KEY = 'aiSolver.frameNonce.v1';
   const UI_ATTR = 'data-ai-solver-ui';
 
-  const SENSITIVE_RE = /pass(?:word|wd)?\b|e-?mail|phone|mobile|\btel\b|user.?name|login|sign.?in|search|\bquery\b|token|csrf|\botp\b|one.?time|verification|credit|card.?(?:num|no)|\bcvv\b|\bcvc\b|iban|payment|billing|address|postal|zip.?code|captcha|national.?id|هوية|الجوال|كلمة.?المرور|كلمة.?السر|بحث|البريد/i;
+  const SENSITIVE_RE = /pass(?:word|wd)?\b|e-?mail|phone|mobile|\btel\b|user.?name|login|sign.?in|search|\bquery\b|token|csrf|\botp\b|one.?time|verification|credit|card.?(?:num|no)|\bcvv\b|\bcvc\b|iban|payment|billing|address|postal|zip.?code|captcha|national.?id|هوية|الجوال|كلمة.?المرور|كلمة.?السر|بحث|ابحث|البريد/i;
   const QUESTION_NUM_RE = /(?:^|\n)\s*(?:س|سؤال|السؤال|Q|question)?\s*[0-9٠-٩]{1,3}\s*[:\-.)ـ/]/i;
   const ACTION_LABEL_RE = /^(?:إرسال|ارسال|تسليم|إنهاء|انهاء|التالي|السابق|متابعة|استمرار|حفظ|تأكيد|تاكيد|تحقق|ابدأ|بدء|دخول|خروج|إغلاق|اغلاق|رجوع|عودة|إلغاء|الغاء|عرض الحل|إظهار الحل|اظهار الحل|اظهر الحل|إظهار النتيجة|اظهار النتيجة|إظهار النتائج|اظهار النتائج|عرض النتيجة|عرض النتائج|تلميح|مسح|إعادة|اعادة|submit|send|finish|complete|next|previous|prev|back|continue|save|cancel|close|check|verify|start|show answer|hint|reset|clear|retry)(?:\s|$|[،:!.])/i;
   const QUESTION_RE = /[؟?]|(?:^|[\s:،.(])(?:اختر|اختاري|اختار|حدد|حددي|ضع|ضعي|السؤال|سؤال|ما|ماذا|من|متى|أين|اين|أي|اي|كم|كيف|لماذا|هل|قارن|صل|صلي|وصل|رتب|رتبي|أكمل|اكمل|أكملي|املأ|املأي|أوجد|اوجد|احسب|احسبي|علل|عللي|اشرح|عرف|عرّف|صنف|استنتج|choose|select|which|what|who|when|where|why|how|match|order|complete|fill|find|calculate|true|false)(?:$|[\s:،.)])/iu;
@@ -1156,7 +1156,7 @@
   }
 
   // Scroll the window and large inner scroll areas so lazy content loads.
-  async function loadWholePage(timeLimit = 9000) {
+  async function loadWholePage(timeLimit = 6000) {
     const deadline = Date.now() + timeLimit;
     const scrollers = [document.scrollingElement || document.documentElement];
     try {
@@ -1187,9 +1187,9 @@
           if (Date.now() > deadline) { complete = false; break; }
           const view = isRoot ? window.innerHeight : scroller.clientHeight;
           const height = scroller.scrollHeight;
-          const target = Math.min(Math.max(0, height - view), index * Math.max(300, Math.floor(view * 0.85)));
+          const target = Math.min(Math.max(0, height - view), index * Math.max(400, Math.floor(view * 1.4)));
           jump(target);
-          await sleep(90);
+          await sleep(60);
           const nextHeight = scroller.scrollHeight;
           const atBottom = target >= Math.max(0, nextHeight - view - 4);
           stable = atBottom && nextHeight === lastHeight ? stable + 1 : 0;
@@ -1372,10 +1372,10 @@
     const before = currentText(el);
     if (before.trim()) return { ok: false, reason: 'الخانة صار فيها نص' };
     setText(el, action.value);
-    await sleep(220);
+    await sleep(80);
     if (!textMatches(el, action.value)) {
       await typeText(el, action.value);
-      await sleep(220);
+      await sleep(150);
     }
     if (!textMatches(el, action.value)) return { ok: false, reason: 'الموقع رفض الكتابة' };
     undoStack.push({ kind: 'text', el, before });
@@ -1675,7 +1675,7 @@
         outcome = { ok: false, reason: String(error?.message || error).slice(0, 120) };
       }
       results.push({ fieldId: action.fieldId, ...outcome });
-      await sleep(field.control === 'text' ? 40 : 110);
+      await sleep(field.control === 'text' ? 20 : 60);
     }
     return { results };
   }
@@ -1816,7 +1816,51 @@
     }
     // Lowest on the page first: the final submit/next button usually sits at the bottom.
     for (const kind of ['next', 'submit', 'save', 'back']) out[kind].sort((a, b) => b.y - a.y);
+    try { out.pager = findPager(); } catch { out.pager = null; }
     return out;
+  }
+
+  // Page numbers under a list («1 2 3 ‹ ›»): which page is open and how to get to the next one.
+  function findPager() {
+    const numberOf = (el) => { const t = norm(el.textContent || '', 8).replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))); return /^\d{1,3}$/.test(t) ? Number(t) : NaN; };
+    const clickable = (el) => el.matches('a,button,[role="button"],[role="link"],[onclick],[tabindex]') ||
+      Boolean(el.closest('a,button,[role="button"]')) || getComputedStyle(el).cursor === 'pointer';
+    const raw = qsa('a,button,[role="button"],[role="link"],li,span').filter((el) => !isOurs(el) && el.childElementCount <= 2 && !Number.isNaN(numberOf(el)) && isShown(el));
+    const leaves = raw.filter((el) => !raw.some((other) => other !== el && el.contains(other)));
+    const groups = new Map();
+    for (const el of leaves) {
+      const box = el.closest('.pagination,[class*="pagination"],[class*="pager"],[class*="paging"],nav,ul,ol') || el.parentElement?.parentElement;
+      if (!box || box.closest('form') && box.closest('form').querySelector('input[type=radio],input[type=checkbox]')) continue;
+      if (!groups.has(box)) groups.set(box, []);
+      groups.get(box).push(el);
+    }
+    let best = null;
+    for (const [box, els] of groups) {
+      const numbers = els.map(numberOf);
+      if (els.length < 1 || new Set(numbers).size !== numbers.length) continue;
+      const named = /pagin|pager|paging/i.test(`${typeof box.className === 'string' ? box.className : ''} ${box.getAttribute('aria-label') || ''}`);
+      if (els.length < 2 && !named) continue;
+      if (!best || els.length > best.els.length) best = { box, els };
+    }
+    if (!best) return null;
+    const flag = (el) => [el, el.parentElement, el.closest('li')].filter(Boolean).some((node) =>
+      (node.getAttribute('aria-current') && node.getAttribute('aria-current') !== 'false') ||
+      /(?:^|[\s_-])(?:active|current|selected|is-active|is-current)(?:$|[\s_-])/i.test(typeof node.className === 'string' ? node.className : ''));
+    const currentEl = best.els.find(flag);
+    const current = currentEl ? numberOf(currentEl) : null;
+    let nextEl = current ? best.els.find((el) => numberOf(el) === current + 1 && clickable(el)) : null;
+    if (!nextEl) {
+      nextEl = qsa('a,button,[role="button"],li,span', best.box).find((el) => {
+        if (!isShown(el) || el.childElementCount > 3) return false;
+        const meta = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('rel') || ''} ${norm(el.textContent || '', 20)}`;
+        return /(?:^|[\s_-])next(?:$|[\s_-])|التالي|التالية|الصفحة التالية/i.test(meta) && clickable(el) && !isDisabledAction(el) &&
+          !/disabled/i.test(typeof el.parentElement?.className === 'string' ? el.parentElement.className : '');
+      }) || null;
+    }
+    const pages = best.els.map(numberOf);
+    if (!nextEl) return { current, pages, next: null };
+    const index = actionEls.push(nextEl) - 1;
+    return { current, pages, next: { frame: -1, index, label: norm(nextEl.textContent || '', 10) || 'الصفحة التالية' } };
   }
 
   function describeLocal() {

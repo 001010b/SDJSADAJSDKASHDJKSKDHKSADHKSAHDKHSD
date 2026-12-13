@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AI Solver (full)
 // @namespace    ai-solver
-// @version      3.0.4
+// @version      3.0.5
 // @description  يقرأ الصفحة ويحل الأسئلة ويعبّي الخانات بـ Gemini — مع وضع مدرستي.
 // @match        *://*/*
 // @run-at       document-idle
@@ -34,6 +34,31 @@
   const KEYS_KEY = 'aiSolver.keys.v1';
   const SETTINGS_KEY = 'aiSolver.settings.v1';
   const KEY_STATE_KEY = 'aiSolver.keyState.v1';
+  const MEMORY_KEY = 'aiSolver.answers.v1';
+  const MEMORY_MAX = 3000;
+
+  function memoHash(text) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = Math.imul(h2 ^ c, 2246822519);
+    }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
+  }
+
+  // A question is remembered only when it is clearly identifiable by its own text.
+  function memoKey(title, field) {
+    const compact = compactField(field);
+    delete compact.id;
+    const q = String(field.question || field.label || '').trim();
+    if (q.replace(/[\s\d٠-٩.:؟?()\-]/g, '').length < 8) return '';
+    for (const list of [field.options, field.items, field.targets]) {
+      if (Array.isArray(list) && list.some((o) => !String(o.text || '').trim())) return '';
+    }
+    return memoHash(`${String(title || '').trim()}|${JSON.stringify(compact)}`);
+  }
   const MAX_KEYS = 50;
 
   const DEFAULT_SETTINGS = Object.freeze({
@@ -341,98 +366,159 @@
       return ready.length ? ready : ring;
     }
 
-    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 150000 }) {
+    // How long one request may run before a second key is asked the same thing in parallel.
+    function hedgeDelay(thinking) { return thinking === 'low' ? 8000 : thinking === 'high' ? 25000 : 14000; }
+    const MAX_PARALLEL = 3;
+
+    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 120000 }) {
       const { keys, settings, state } = await readAll();
       if (!keys.length) throw codedError('ما فيه مفتاح Gemini محفوظ. افتح الإعدادات وأضف مفتاحك (مرة وحدة بس).', 'no-keys');
       const models = [...new Set([sanitizeModel(settings.model), ...FALLBACK_MODELS])];
       const deadline = Date.now() + deadlineMs;
+      const hedgeMs = hedgeDelay(thinking);
+      const skipModel = new Set();
+      const noThinking = new Set();
       let lastError = null;
       let sawQuota = false;
       let sawBusy = false;
       let sawBadKey = false;
+      let rounds = 0;
+      let candidates = [];
+      let cursor = 0;
 
-      outer:
-      for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
-        const model = models[modelIndex];
-        const order = keyOrder(keys, state, model);
-        let withThinking = true;
-        for (let position = 0; position < order.length; position += 1) {
-          const remaining = deadline - Date.now();
-          if (remaining < 4000) break outer;
-          const keyIndex = order[position];
-          const key = keys[keyIndex];
-          const f = fingerprint(key);
-          const generationConfig = { maxOutputTokens: maxTokens };
-          if (json) generationConfig.responseMimeType = 'application/json';
-          if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
-          const body = JSON.stringify({ contents, systemInstruction: { parts: [{ text: system }] }, generationConfig });
-          let response;
-          try {
-            response = await request(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-              body,
-              timeoutMs: Math.min(modelIndex === 0 ? 80000 : 55000, remaining)
-            });
-          } catch (error) {
-            const timedOut = error?.name === 'AbortError' || /time.?out/i.test(String(error?.message));
-            lastError = new Error(timedOut ? 'Gemini تأخر في الرد.' : 'تعذر الاتصال بـ Gemini. تأكد من الإنترنت.');
-            if (timedOut) { sawBusy = true; continue outer; }
-            await sleep(800);
-            continue;
-          }
-          let data = null;
-          try { data = JSON.parse(response.text || 'null'); } catch {}
-          const status = Number(response.status) || 0;
-          if (status >= 200 && status < 300) {
-            const text = extractText(data);
-            if (!text) {
-              const reason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
-              lastError = new Error(reason === 'MAX_TOKENS' ? 'الرد كان أطول من الحد. جرّب مرة ثانية.' : `Gemini ما رجّع إجابة${reason ? ` (${reason})` : ''}.`);
-              continue outer;
-            }
-            state.next = (keyIndex + 1) % keys.length;
-            delete state.bad[f];
-            delete state.cool[`${f}|${model}`];
-            state.lastModel = model;
-            await saveState(state);
-            return { text, model, keyIndex };
-          }
-          const message = String(data?.error?.message || `HTTP ${status}`);
-          if (status === 400 && withThinking && /thinking/i.test(message)) {
-            withThinking = false;
-            position -= 1;
-            continue;
-          }
-          if (status === 401 || status === 403 || (status === 400 && /api[ _-]?key/i.test(message))) {
-            state.bad[f] = 1;
-            sawBadKey = true;
-            lastError = new Error(`المفتاح ${mask(key)} غير صالح أو موقوف.`);
-            continue;
-          }
-          if (status === 429) {
-            state.cool[`${f}|${model}`] = Date.now() + (retryAfterSeconds(data) || 60) * 1000;
-            sawQuota = true;
-            lastError = new Error('وصلت المفاتيح لحد الاستخدام المؤقت.');
-            continue;
-          }
-          if (status === 404) {
-            lastError = new Error(`النموذج ${model} غير متاح لمفتاحك.`);
-            continue outer;
-          }
-          if (status >= 500 || status === 408) {
-            sawBusy = true;
-            lastError = new Error('خوادم Gemini مشغولة الحين.');
-            continue outer;
-          }
-          lastError = new Error(`Gemini: ${message.slice(0, 200)}`);
-          continue outer;
+      // Main model gets two tries for every one of each backup model, spread over different keys.
+      function buildCandidates() {
+        const perModel = models.map((model, m) => {
+          const order = keyOrder(keys, state, model);
+          const shift = order.length ? (m * 2 + rounds) % order.length : 0;
+          return order.slice(shift).concat(order.slice(0, shift)).map((keyIndex) => ({ model, keyIndex }));
+        });
+        const out = [];
+        let added = true;
+        while (added) {
+          added = false;
+          perModel.forEach((list, m) => {
+            for (let t = 0; t < (m === 0 ? 2 : 1) && list.length; t += 1) { out.push(list.shift()); added = true; }
+          });
         }
+        candidates = out;
+        cursor = 0;
+      }
+      buildCandidates();
+
+      function nextCandidate() {
+        while (cursor < candidates.length) {
+          const c = candidates[cursor++];
+          if (skipModel.has(c.model) || state.bad[fingerprint(keys[c.keyIndex])]) continue;
+          return c;
+        }
+        return null;
+      }
+
+      async function attempt(c, remaining) {
+        const key = keys[c.keyIndex];
+        const f = fingerprint(key);
+        const withThinking = !noThinking.has(c.model);
+        const generationConfig = { maxOutputTokens: maxTokens };
+        if (json) generationConfig.responseMimeType = 'application/json';
+        if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
+        const body = JSON.stringify({ contents, systemInstruction: { parts: [{ text: system }] }, generationConfig });
+        let response;
+        try {
+          response = await request(`${ENDPOINT}/${encodeURIComponent(c.model)}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body,
+            timeoutMs: Math.min(60000, remaining)
+          });
+        } catch (error) {
+          const timedOut = error?.name === 'AbortError' || /time.?out/i.test(String(error?.message));
+          sawBusy = true;
+          lastError = new Error(timedOut ? 'Gemini تأخر في الرد.' : 'تعذر الاتصال بـ Gemini. تأكد من الإنترنت.');
+          if (!timedOut) await sleep(700);
+          return { ok: false };
+        }
+        let data = null;
+        try { data = JSON.parse(response.text || 'null'); } catch {}
+        const status = Number(response.status) || 0;
+        if (status >= 200 && status < 300) {
+          const text = extractText(data);
+          if (text) return { ok: true, text, model: c.model, keyIndex: c.keyIndex, f };
+          const reason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
+          lastError = new Error(reason === 'MAX_TOKENS' ? 'الرد كان أطول من الحد. جرّب مرة ثانية.' : `Gemini ما رجّع إجابة${reason ? ` (${reason})` : ''}.`);
+          sawBusy = true;
+          return { ok: false };
+        }
+        const message = String(data?.error?.message || `HTTP ${status}`);
+        if (status === 400 && withThinking && /thinking/i.test(message)) {
+          noThinking.add(c.model);
+          return { ok: false, again: c };
+        }
+        if (status === 401 || status === 403 || (status === 400 && /api[ _-]?key/i.test(message))) {
+          state.bad[f] = 1;
+          sawBadKey = true;
+          lastError = new Error(`المفتاح ${mask(key)} غير صالح أو موقوف.`);
+          return { ok: false };
+        }
+        if (status === 429) {
+          state.cool[`${f}|${c.model}`] = Date.now() + (retryAfterSeconds(data) || 60) * 1000;
+          sawQuota = true;
+          lastError = new Error('وصلت المفاتيح لحد الاستخدام المؤقت.');
+          return { ok: false };
+        }
+        if (status === 404) {
+          skipModel.add(c.model);
+          lastError = new Error(`النموذج ${c.model} غير متاح لمفتاحك.`);
+          return { ok: false };
+        }
+        sawBusy = true;
+        lastError = status >= 500 || status === 408 ? new Error('خوادم Gemini مشغولة الحين.') : new Error(`Gemini: ${message.slice(0, 200)}`);
+        return { ok: false };
+      }
+
+      const result = await new Promise((resolve) => {
+        let inFlight = 0;
+        let settled = false;
+        let hedgeTimer = null;
+        let waiting = false;
+        const launch = () => {
+          if (settled || waiting) return;
+          clearTimeout(hedgeTimer);
+          const remaining = deadline - Date.now();
+          let c = remaining > 5000 ? nextCandidate() : null;
+          if (!c && remaining > 15000 && rounds < 3 && (sawBusy || sawQuota) && !inFlight) {
+            // Everything failed for now: take a short breath and go round all keys and models again.
+            rounds += 1;
+            waiting = true;
+            setTimeout(() => { waiting = false; buildCandidates(); launch(); }, 1500 * rounds);
+            return;
+          }
+          if (!c) { if (!inFlight) { settled = true; resolve(null); } return; }
+          inFlight += 1;
+          attempt(c, remaining).then((outcome) => {
+            inFlight -= 1;
+            if (settled) return;
+            if (outcome.ok) { settled = true; clearTimeout(hedgeTimer); resolve(outcome); return; }
+            if (outcome.again) candidates.splice(cursor, 0, outcome.again);
+            launch();
+          }, () => { inFlight -= 1; if (!settled) launch(); });
+          if (inFlight < MAX_PARALLEL) hedgeTimer = setTimeout(launch, hedgeMs);
+        };
+        launch();
+      });
+
+      if (result) {
+        state.next = (result.keyIndex + 1) % keys.length;
+        delete state.bad[result.f];
+        delete state.cool[`${result.f}|${result.model}`];
+        state.lastModel = result.model;
+        await saveState(state);
+        return { text: result.text, model: result.model, keyIndex: result.keyIndex };
       }
       await saveState(state);
       if (sawQuota && !sawBusy) throw codedError('كل المفاتيح وصلت لحد الاستخدام المؤقت. انتظر دقيقة أو أضف مفتاح ثاني.', 'quota');
       if (sawBadKey && !sawQuota && !sawBusy) throw codedError('المفاتيح المحفوظة مرفوضة من Google. تأكد منها في الإعدادات.', 'bad-key');
-      if (sawBusy) throw codedError('Gemini مشغول أو تأخر. جرّبت كل النماذج البديلة. أعد المحاولة بعد شوي.', 'busy');
+      if (sawBusy) throw codedError('Gemini مشغول أو تأخر. جرّبت كل المفاتيح والنماذج أكثر من مرة. أعد المحاولة بعد شوي.', 'busy');
       throw lastError || codedError('تعذر الحصول على إجابة من Gemini.', 'failed');
     }
 
@@ -451,10 +537,52 @@
 
     async function solve(page) {
       const { settings } = await readAll();
-      const fields = Array.isArray(page?.fields) ? page.fields.slice(0, 400) : [];
+      const allFields = Array.isArray(page?.fields) ? page.fields.slice(0, 400) : [];
       const images = imageParts(page?.images);
-      if (!String(page?.text || '').trim() && !fields.length && !images.count) {
+      if (!String(page?.text || '').trim() && !allFields.length && !images.count) {
         throw codedError('ما لقيت شي أقرأه في الصفحة.', 'empty');
+      }
+      // Questions answered before (e.g. the same homework again) are filled from memory.
+      let memory = {};
+      try { memory = (await store.get(MEMORY_KEY)) || {}; } catch {}
+      if (!memory || typeof memory !== 'object' || Array.isArray(memory)) memory = {};
+      const remembered = [];
+      const fields = [];
+      for (const field of allFields) {
+        const key = memoKey(page?.title, field);
+        const saved = key && memory[key];
+        if (saved && typeof saved === 'object') {
+          try {
+            const check = validateAnswer({ actions: [{ ...saved, id: field.id }] }, [field]);
+            if (check.actions.length) { remembered.push(check.actions[0]); continue; }
+          } catch {}
+        }
+        fields.push(field);
+      }
+      const remember = async (actions, unsure) => {
+        try {
+          const byId = new Map(allFields.map((field) => [field.id, field]));
+          let changed = false;
+          for (const action of actions) {
+            if (unsure.includes(action.fieldId)) continue;
+            const key = memoKey(page?.title, byId.get(action.fieldId) || {});
+            if (!key) continue;
+            const { fieldId, ...rest } = action;
+            const value = { ...rest, value: rest.value, options: rest.optionIds, order: rest.order, pairs: rest.pairs, at: Date.now() };
+            memory[key] = value;
+            changed = true;
+          }
+          if (!changed) return;
+          const entries = Object.entries(memory);
+          if (entries.length > MEMORY_MAX) {
+            entries.sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0));
+            memory = Object.fromEntries(entries.slice(0, MEMORY_MAX));
+          }
+          await store.set(MEMORY_KEY, memory);
+        } catch {}
+      };
+      if (!fields.length && remembered.length) {
+        return { actions: remembered, unsure: [], skip: [], unanswered: [], model: 'memory', secondPass: 0, remembered: remembered.length, summary: `كل الأسئلة محفوظة من قبل: ${remembered.length} إجابة.` };
       }
       const first = await generate({
         system: SOLVE_SYSTEM,
@@ -492,6 +620,9 @@
       }
       missing = fields.filter((field) => !answered().has(field.id) && !result.skip.includes(field.id));
       result.unanswered = missing.map((field) => field.id);
+      await remember(result.actions, result.unsure);
+      result.actions.push(...remembered);
+      result.remembered = remembered.length;
       if (!result.summary) result.summary = fields.length ? `جهّزت ${result.actions.length} إجابة من ${fields.length} خانة.` : 'تم تحليل الصفحة.';
       return result;
     }
@@ -551,7 +682,9 @@
       return encodeSetup({ k: keys, m: settings.model, s: settings.siteUrl });
     }
 
-    return { getInfo, saveSettings, addKeys, setKeys, removeKey, resetKeyHealth, solve, chat, test, importSetup, exportSetup };
+    async function clearMemory() { await store.set(MEMORY_KEY, {}); return true; }
+
+    return { getInfo, saveSettings, addKeys, setKeys, removeKey, resetKeyHealth, clearMemory, solve, chat, test, importSetup, exportSetup };
   }
 
   // Setup links carry keys in the URL fragment (never sent to any server).
@@ -608,7 +741,7 @@
   const NONCE_KEY = 'aiSolver.frameNonce.v1';
   const UI_ATTR = 'data-ai-solver-ui';
 
-  const SENSITIVE_RE = /pass(?:word|wd)?\b|e-?mail|phone|mobile|\btel\b|user.?name|login|sign.?in|search|\bquery\b|token|csrf|\botp\b|one.?time|verification|credit|card.?(?:num|no)|\bcvv\b|\bcvc\b|iban|payment|billing|address|postal|zip.?code|captcha|national.?id|هوية|الجوال|كلمة.?المرور|كلمة.?السر|بحث|البريد/i;
+  const SENSITIVE_RE = /pass(?:word|wd)?\b|e-?mail|phone|mobile|\btel\b|user.?name|login|sign.?in|search|\bquery\b|token|csrf|\botp\b|one.?time|verification|credit|card.?(?:num|no)|\bcvv\b|\bcvc\b|iban|payment|billing|address|postal|zip.?code|captcha|national.?id|هوية|الجوال|كلمة.?المرور|كلمة.?السر|بحث|ابحث|البريد/i;
   const QUESTION_NUM_RE = /(?:^|\n)\s*(?:س|سؤال|السؤال|Q|question)?\s*[0-9٠-٩]{1,3}\s*[:\-.)ـ/]/i;
   const ACTION_LABEL_RE = /^(?:إرسال|ارسال|تسليم|إنهاء|انهاء|التالي|السابق|متابعة|استمرار|حفظ|تأكيد|تاكيد|تحقق|ابدأ|بدء|دخول|خروج|إغلاق|اغلاق|رجوع|عودة|إلغاء|الغاء|عرض الحل|إظهار الحل|اظهار الحل|اظهر الحل|إظهار النتيجة|اظهار النتيجة|إظهار النتائج|اظهار النتائج|عرض النتيجة|عرض النتائج|تلميح|مسح|إعادة|اعادة|submit|send|finish|complete|next|previous|prev|back|continue|save|cancel|close|check|verify|start|show answer|hint|reset|clear|retry)(?:\s|$|[،:!.])/i;
   const QUESTION_RE = /[؟?]|(?:^|[\s:،.(])(?:اختر|اختاري|اختار|حدد|حددي|ضع|ضعي|السؤال|سؤال|ما|ماذا|من|متى|أين|اين|أي|اي|كم|كيف|لماذا|هل|قارن|صل|صلي|وصل|رتب|رتبي|أكمل|اكمل|أكملي|املأ|املأي|أوجد|اوجد|احسب|احسبي|علل|عللي|اشرح|عرف|عرّف|صنف|استنتج|choose|select|which|what|who|when|where|why|how|match|order|complete|fill|find|calculate|true|false)(?:$|[\s:،.)])/iu;
@@ -1746,7 +1879,7 @@
   }
 
   // Scroll the window and large inner scroll areas so lazy content loads.
-  async function loadWholePage(timeLimit = 9000) {
+  async function loadWholePage(timeLimit = 6000) {
     const deadline = Date.now() + timeLimit;
     const scrollers = [document.scrollingElement || document.documentElement];
     try {
@@ -1777,9 +1910,9 @@
           if (Date.now() > deadline) { complete = false; break; }
           const view = isRoot ? window.innerHeight : scroller.clientHeight;
           const height = scroller.scrollHeight;
-          const target = Math.min(Math.max(0, height - view), index * Math.max(300, Math.floor(view * 0.85)));
+          const target = Math.min(Math.max(0, height - view), index * Math.max(400, Math.floor(view * 1.4)));
           jump(target);
-          await sleep(90);
+          await sleep(60);
           const nextHeight = scroller.scrollHeight;
           const atBottom = target >= Math.max(0, nextHeight - view - 4);
           stable = atBottom && nextHeight === lastHeight ? stable + 1 : 0;
@@ -1962,10 +2095,10 @@
     const before = currentText(el);
     if (before.trim()) return { ok: false, reason: 'الخانة صار فيها نص' };
     setText(el, action.value);
-    await sleep(220);
+    await sleep(80);
     if (!textMatches(el, action.value)) {
       await typeText(el, action.value);
-      await sleep(220);
+      await sleep(150);
     }
     if (!textMatches(el, action.value)) return { ok: false, reason: 'الموقع رفض الكتابة' };
     undoStack.push({ kind: 'text', el, before });
@@ -2265,7 +2398,7 @@
         outcome = { ok: false, reason: String(error?.message || error).slice(0, 120) };
       }
       results.push({ fieldId: action.fieldId, ...outcome });
-      await sleep(field.control === 'text' ? 40 : 110);
+      await sleep(field.control === 'text' ? 20 : 60);
     }
     return { results };
   }
@@ -2406,7 +2539,51 @@
     }
     // Lowest on the page first: the final submit/next button usually sits at the bottom.
     for (const kind of ['next', 'submit', 'save', 'back']) out[kind].sort((a, b) => b.y - a.y);
+    try { out.pager = findPager(); } catch { out.pager = null; }
     return out;
+  }
+
+  // Page numbers under a list («1 2 3 ‹ ›»): which page is open and how to get to the next one.
+  function findPager() {
+    const numberOf = (el) => { const t = norm(el.textContent || '', 8).replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))); return /^\d{1,3}$/.test(t) ? Number(t) : NaN; };
+    const clickable = (el) => el.matches('a,button,[role="button"],[role="link"],[onclick],[tabindex]') ||
+      Boolean(el.closest('a,button,[role="button"]')) || getComputedStyle(el).cursor === 'pointer';
+    const raw = qsa('a,button,[role="button"],[role="link"],li,span').filter((el) => !isOurs(el) && el.childElementCount <= 2 && !Number.isNaN(numberOf(el)) && isShown(el));
+    const leaves = raw.filter((el) => !raw.some((other) => other !== el && el.contains(other)));
+    const groups = new Map();
+    for (const el of leaves) {
+      const box = el.closest('.pagination,[class*="pagination"],[class*="pager"],[class*="paging"],nav,ul,ol') || el.parentElement?.parentElement;
+      if (!box || box.closest('form') && box.closest('form').querySelector('input[type=radio],input[type=checkbox]')) continue;
+      if (!groups.has(box)) groups.set(box, []);
+      groups.get(box).push(el);
+    }
+    let best = null;
+    for (const [box, els] of groups) {
+      const numbers = els.map(numberOf);
+      if (els.length < 1 || new Set(numbers).size !== numbers.length) continue;
+      const named = /pagin|pager|paging/i.test(`${typeof box.className === 'string' ? box.className : ''} ${box.getAttribute('aria-label') || ''}`);
+      if (els.length < 2 && !named) continue;
+      if (!best || els.length > best.els.length) best = { box, els };
+    }
+    if (!best) return null;
+    const flag = (el) => [el, el.parentElement, el.closest('li')].filter(Boolean).some((node) =>
+      (node.getAttribute('aria-current') && node.getAttribute('aria-current') !== 'false') ||
+      /(?:^|[\s_-])(?:active|current|selected|is-active|is-current)(?:$|[\s_-])/i.test(typeof node.className === 'string' ? node.className : ''));
+    const currentEl = best.els.find(flag);
+    const current = currentEl ? numberOf(currentEl) : null;
+    let nextEl = current ? best.els.find((el) => numberOf(el) === current + 1 && clickable(el)) : null;
+    if (!nextEl) {
+      nextEl = qsa('a,button,[role="button"],li,span', best.box).find((el) => {
+        if (!isShown(el) || el.childElementCount > 3) return false;
+        const meta = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('rel') || ''} ${norm(el.textContent || '', 20)}`;
+        return /(?:^|[\s_-])next(?:$|[\s_-])|التالي|التالية|الصفحة التالية/i.test(meta) && clickable(el) && !isDisabledAction(el) &&
+          !/disabled/i.test(typeof el.parentElement?.className === 'string' ? el.parentElement.className : '');
+      }) || null;
+    }
+    const pages = best.els.map(numberOf);
+    if (!nextEl) return { current, pages, next: null };
+    const index = actionEls.push(nextEl) - 1;
+    return { current, pages, next: { frame: -1, index, label: norm(nextEl.textContent || '', 10) || 'الصفحة التالية' } };
   }
 
   function describeLocal() {
@@ -3066,6 +3243,11 @@
           switchRow('autoSubmit', 'التسليم التلقائي في وضع مدرستي', 'يسلّم بعد عد تنازلي، فقط إذا تعبّت كل الخانات بنجاح.'),
           switchRow('bubble', 'الزر العائم في كل المواقع', host.openSettings ? 'إذا طفيته، افتح الأداة من أيقونة الإضافة أو Ctrl+Shift+U.' : 'إذا طفيته يظهر في مدرستي وموقع الأداة فقط.')),
         h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', onclick: () => showReport(settingsView) }, 'تقرير مشكلة (للمطوّر)')),
+        h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', onclick: async (event) => {
+          if (!host.ai.clearMemory) return;
+          await host.ai.clearMemory();
+          event.target.textContent = 'انمسحت ✓';
+        } }, 'مسح الإجابات المحفوظة')),
         h('div', { class: 'muted center', style: 'margin-top:12px' }, `AI Solver ${host.version} · ${host.platform === 'extension' ? 'إضافة المتصفح' : 'سكربت الجوال'}`)
       );
     }
@@ -3273,6 +3455,7 @@
           : result.actions.length ? `جهّزت ${result.actions.length} إجابة. اضغط «تعبئة الإجابات».` : page.fields.length ? 'ما طلعت إجابات للخانات.' : 'الإجابات تحت.';
         if (!page.fields.length && !result.notes) message = 'ما لقيت خانات إجابة في الصفحة. جرّب تبويب «اسأل».';
         if (!page.fullPage) message += ' (بعض المحتوى ممكن ما تحمّل)';
+        if (raw?.remembered) message += ` (${raw.remembered} من الإجابات المحفوظة)`;
         message += `\nقراءة ${S.timings.read}ث · تفكير ${S.timings.think}ث${S.report ? ` · تعبئة ${S.timings.fill}ث` : ''}`;
         setStatus(message, failed || result.unanswered.length ? 'warn' : 'ok');
         return { ok: true, page, result, report: S.report };
@@ -3481,14 +3664,14 @@
         });
     }
 
-    async function settle(maxMs = 8000, quietMs = 900) {
+    async function settle(maxMs = 6000, quietMs = 350) {
       const started = Date.now();
       let last = Date.now();
       const observer = new MutationObserver(() => { last = Date.now(); });
       try { observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); } catch {}
       try {
         while (Date.now() - started < maxMs) {
-          await sleep(200);
+          await sleep(100);
           if (Date.now() - last >= quietMs && !loadingVisible()) break;
         }
       } finally {
@@ -3496,19 +3679,30 @@
       }
     }
 
-    async function waitForChange(beforeUrl, timeout = 12000) {
+    function pageHash() { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } }
+
+    // Click, then return as soon as the page reacts (new address, new content), not after a fixed wait.
+    async function clickAndWait(entry, timeout = 10000) {
+      const beforeUrl = location.href;
+      const textBefore = pageHash();
+      await P.clickAction(entry);
+      return waitForChange(beforeUrl, timeout, textBefore);
+    }
+
+    async function waitForChange(beforeUrl, timeout = 12000, textBefore = null) {
       const started = Date.now();
-      const textNow = () => { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } };
-      const textBefore = textNow();
+      const textNow = pageHash;
+      if (textBefore === null) textBefore = textNow();
+      else if (location.href !== beforeUrl || textNow() !== textBefore) return true;
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.body, { subtree: true, childList: true }); } catch {}
       try {
         while (Date.now() - started < timeout) {
-          await sleep(250);
+          await sleep(100);
           if (location.href !== beforeUrl) return true;
-          if (mutations > 40 && Date.now() - started > 800) return true;
-          if (mutations > 0 && Date.now() - started > 600 && textNow() !== textBefore) return true;
+          if (mutations > 40 && Date.now() - started > 300) return true;
+          if (Date.now() - started > 150 && textNow() !== textBefore) return true;
         }
         return false;
       } finally {
@@ -3549,8 +3743,10 @@
     async function classify() {
       const actions = await P.findActions();
       const quick = await P.collect({ light: true });
-      if (quick.count > 0 && (actions.submit.length || actions.next.length || quick.count >= actions.start.length)) return { type: 'homework', actions };
-      if (actions.start.length) return { type: 'list', actions };
+      if (quick.count > 0 && (actions.submit.length || actions.next.length)) return { type: 'homework', actions };
+      // A list of homework: «حل الواجب» buttons, or page numbers under the list.
+      if (actions.start.length || (actions.pager && quick.count === 0)) return { type: 'list', actions };
+      if (quick.count > 0) return { type: 'homework', actions };
       return { type: 'unknown', actions };
     }
 
@@ -3561,7 +3757,7 @@
         if (!actions.dismiss?.length) return;
         runStatus(`أسكّر النافذة («${short(actions.dismiss[0].label, 20)}»)…`, run);
         await P.clickAction(actions.dismiss[0]);
-        await sleep(900);
+        await sleep(350);
       }
     }
 
@@ -3572,18 +3768,17 @@
       if (done) run.solved = (run.solved || 0) + 1;
       run.current = null;
       await saveRun(run);
-      await sleep(1500);
       // Many sites show the result with a «عودة» button that leads back to the list
       // (often without changing the address): press it first.
-      await settle(5000, 700);
+      await settle(3000, 300);
       await closeNotices(run);
       const actions = await P.findActions();
-      if (actions.back?.length) {
+      const onList = actions.start.length > 0 || Boolean(actions.pager);
+      if (actions.back?.length && !onList) {
         runStatus(`أضغط «${short(actions.back[0].label, 25)}»…`, run);
         const before = location.href;
-        await P.clickAction(actions.back[0]);
-        await waitForChange(before, 8000);
-        await settle();
+        await clickAndWait(actions.back[0], 8000);
+        await settle(4000, 300);
         if (!(await getRun())) return 'stop';
         if (location.href !== before) return 'next';
       }
@@ -3625,10 +3820,10 @@
       if (actions.next.length || actions.submit.length) return actions;
       // The finish button often renders only near the bottom.
       try { window.scrollTo(0, document.documentElement.scrollHeight); } catch {}
-      await sleep(1200);
+      await sleep(400);
       actions = await P.findActions();
       if (!actions.next.length && !actions.submit.length) {
-        await settle(4000, 700);
+        await settle(2500, 350);
         actions = await P.findActions();
       }
       return actions;
@@ -3657,7 +3852,7 @@
           if (choice === 'skip') return leaveHomework(false);
           runStatus('تمام، أكمل…', run);
         }
-        await sleep(700);
+        await sleep(150);
         const signature = pageSignature(outcome.page);
         let actions = await findPageActions();
 
@@ -3673,9 +3868,7 @@
           }
           visited.add(signature);
           runStatus(`أنتقل للصفحة التالية («${short(actions.next[0].label, 25)}»)…`, run);
-          const before = location.href;
-          await P.clickAction(actions.next[0]);
-          await waitForChange(before, 10000);
+          await clickAndWait(actions.next[0], 10000);
           await settle();
           continue;
         }
@@ -3684,7 +3877,7 @@
         if (!actions.submit.length && actions.save?.length) {
           runStatus(`أضغط «${short(actions.save[0].label, 25)}»…`, run);
           await P.clickAction(actions.save[0]);
-          await settle(8000, 800);
+          await settle(5000, 400);
           actions = await findPageActions();
         }
 
@@ -3709,14 +3902,14 @@
           let confirmed = false;
           await P.clickAction(target);
           for (let i = 0; i < 3; i += 1) {
-            await sleep(1100);
+            await sleep(i ? 500 : 700);
             const after = await P.findActions();
             if (!after.confirm.length) break;
             runStatus(`أأكّد («${short(after.confirm[0].label, 20)}»)…`, run);
             await P.clickAction(after.confirm[0]);
             confirmed = true;
           }
-          await settle(8000, 800);
+          await settle(5000, 400);
           const after = await P.findActions();
           // Nothing happened at all: same address, same text, no dialog, button still there.
           const stillThere = !confirmed && location.href === before && pageText() === textBefore &&
@@ -3745,18 +3938,44 @@
       const run = await getRun();
       if (!run) return 'stop';
       run.listUrl = location.href;
-      const pending = actions.start.filter((entry) => !run.handled.includes(entry.sig) && (run.attempts[entry.sig] || 0) < 2);
-      if (!pending.length) return 'done';
-      const target = pending[0];
-      run.attempts[target.sig] = (run.attempts[target.sig] || 0) + 1;
-      run.current = { sig: target.sig, title: target.title };
+      run.seen = run.seen || {};
+      const pageNo = actions.pager?.current || 1;
+      // The same homework can be listed more than once: count the copies, open each one once.
+      const groups = new Map();
+      for (const entry of actions.start) {
+        const key = `${pageNo}|${entry.sig}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(entry);
+      }
+      let target = null;
+      let targetKey = '';
+      for (const [key, copies] of groups) {
+        run.seen[key] = Math.max(run.seen[key] || 0, copies.length);
+        const opened = run.attempts[key] || 0;
+        if (opened >= run.seen[key]) continue;
+        // Copies that vanished after being solved no longer take a place in the list.
+        const removed = run.seen[key] - copies.length;
+        const index = Math.max(0, opened - removed);
+        if (index < copies.length) { target = copies[index]; targetKey = key; break; }
+      }
+      if (!target) {
+        // Nothing left on this page: move to the next page of the list.
+        const nextPage = actions.pager?.next;
+        run.pagesWalked = (run.pagesWalked || 0) + 1;
+        if (!nextPage || run.pagesWalked > 40) { await saveRun(run); return 'done'; }
+        await saveRun(run);
+        runStatus(`أنتقل لصفحة الواجبات التالية${actions.pager?.current ? ` (${actions.pager.current + 1})` : ''}…`, run);
+        await clickAndWait(nextPage, 8000);
+        return 'page';
+      }
+      run.pagesWalked = 0;
+      run.attempts[targetKey] = (run.attempts[targetKey] || 0) + 1;
+      run.current = { sig: targetKey, title: target.title };
       await saveRun(run);
       runStatus(`أفتح: ${short(target.title, 50)}`, run);
-      await sleep(900);
+      await sleep(100);
       if (!(await getRun())) return 'stop';
-      const before = location.href;
-      await P.clickAction(target);
-      await waitForChange(before, 12000);
+      await clickAndWait(target, 12000);
       return 'opened';
     }
 
@@ -3790,7 +4009,7 @@
           await closeNotices(run);
           // Back on the list with nothing left to open: the job is done.
           if (run.listUrl && location.href === run.listUrl && unknown >= 2) { await finishRun(); break; }
-          if (unknown < 3) { await sleep(2500); continue; }
+          if (unknown < 3) { await sleep(1000); continue; }
           if (run.listUrl && location.href !== run.listUrl) {
             runStatus('أرجع لقائمة الواجبات…', run);
             location.href = run.listUrl;
@@ -3886,7 +4105,7 @@
   if (globalThis.__aiSolverUserscript) return;
   globalThis.__aiSolverUserscript = true;
 
-  const VERSION = '3.0.4';
+  const VERSION = '3.0.5';
   const BAKED_KEYS = [];
   const BAKED_SITE = '';
   const gm = typeof GM !== 'undefined' ? GM : null;
@@ -3990,6 +4209,7 @@
       solve: (page) => ai.solve(page),
       chat: (requestBody) => ai.chat(requestBody),
       test: () => ai.test(),
+      clearMemory: () => ai.clearMemory(),
       importSetup: (data) => ai.importSetup(data),
       setKeys: (text) => ai.setKeys(text)
     }

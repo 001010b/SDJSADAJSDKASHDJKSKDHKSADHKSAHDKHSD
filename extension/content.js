@@ -50,6 +50,7 @@
       solve: (page) => call('solve', { page }),
       chat: (request) => call('chat', { request }),
       test: () => call('test'),
+      clearMemory: () => call('clear-memory'),
       importSetup: (data) => call('import-setup', { data })
     },
     fetchImage: (url) => call('fetch-image', { url }).catch(() => ''),

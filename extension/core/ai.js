@@ -15,6 +15,31 @@
   const KEYS_KEY = 'aiSolver.keys.v1';
   const SETTINGS_KEY = 'aiSolver.settings.v1';
   const KEY_STATE_KEY = 'aiSolver.keyState.v1';
+  const MEMORY_KEY = 'aiSolver.answers.v1';
+  const MEMORY_MAX = 3000;
+
+  function memoHash(text) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = Math.imul(h2 ^ c, 2246822519);
+    }
+    return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
+  }
+
+  // A question is remembered only when it is clearly identifiable by its own text.
+  function memoKey(title, field) {
+    const compact = compactField(field);
+    delete compact.id;
+    const q = String(field.question || field.label || '').trim();
+    if (q.replace(/[\s\d٠-٩.:؟?()\-]/g, '').length < 8) return '';
+    for (const list of [field.options, field.items, field.targets]) {
+      if (Array.isArray(list) && list.some((o) => !String(o.text || '').trim())) return '';
+    }
+    return memoHash(`${String(title || '').trim()}|${JSON.stringify(compact)}`);
+  }
   const MAX_KEYS = 50;
 
   const DEFAULT_SETTINGS = Object.freeze({
@@ -322,98 +347,159 @@
       return ready.length ? ready : ring;
     }
 
-    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 150000 }) {
+    // How long one request may run before a second key is asked the same thing in parallel.
+    function hedgeDelay(thinking) { return thinking === 'low' ? 8000 : thinking === 'high' ? 25000 : 14000; }
+    const MAX_PARALLEL = 3;
+
+    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 120000 }) {
       const { keys, settings, state } = await readAll();
       if (!keys.length) throw codedError('ما فيه مفتاح Gemini محفوظ. افتح الإعدادات وأضف مفتاحك (مرة وحدة بس).', 'no-keys');
       const models = [...new Set([sanitizeModel(settings.model), ...FALLBACK_MODELS])];
       const deadline = Date.now() + deadlineMs;
+      const hedgeMs = hedgeDelay(thinking);
+      const skipModel = new Set();
+      const noThinking = new Set();
       let lastError = null;
       let sawQuota = false;
       let sawBusy = false;
       let sawBadKey = false;
+      let rounds = 0;
+      let candidates = [];
+      let cursor = 0;
 
-      outer:
-      for (let modelIndex = 0; modelIndex < models.length; modelIndex += 1) {
-        const model = models[modelIndex];
-        const order = keyOrder(keys, state, model);
-        let withThinking = true;
-        for (let position = 0; position < order.length; position += 1) {
-          const remaining = deadline - Date.now();
-          if (remaining < 4000) break outer;
-          const keyIndex = order[position];
-          const key = keys[keyIndex];
-          const f = fingerprint(key);
-          const generationConfig = { maxOutputTokens: maxTokens };
-          if (json) generationConfig.responseMimeType = 'application/json';
-          if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
-          const body = JSON.stringify({ contents, systemInstruction: { parts: [{ text: system }] }, generationConfig });
-          let response;
-          try {
-            response = await request(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-              body,
-              timeoutMs: Math.min(modelIndex === 0 ? 80000 : 55000, remaining)
-            });
-          } catch (error) {
-            const timedOut = error?.name === 'AbortError' || /time.?out/i.test(String(error?.message));
-            lastError = new Error(timedOut ? 'Gemini تأخر في الرد.' : 'تعذر الاتصال بـ Gemini. تأكد من الإنترنت.');
-            if (timedOut) { sawBusy = true; continue outer; }
-            await sleep(800);
-            continue;
-          }
-          let data = null;
-          try { data = JSON.parse(response.text || 'null'); } catch {}
-          const status = Number(response.status) || 0;
-          if (status >= 200 && status < 300) {
-            const text = extractText(data);
-            if (!text) {
-              const reason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
-              lastError = new Error(reason === 'MAX_TOKENS' ? 'الرد كان أطول من الحد. جرّب مرة ثانية.' : `Gemini ما رجّع إجابة${reason ? ` (${reason})` : ''}.`);
-              continue outer;
-            }
-            state.next = (keyIndex + 1) % keys.length;
-            delete state.bad[f];
-            delete state.cool[`${f}|${model}`];
-            state.lastModel = model;
-            await saveState(state);
-            return { text, model, keyIndex };
-          }
-          const message = String(data?.error?.message || `HTTP ${status}`);
-          if (status === 400 && withThinking && /thinking/i.test(message)) {
-            withThinking = false;
-            position -= 1;
-            continue;
-          }
-          if (status === 401 || status === 403 || (status === 400 && /api[ _-]?key/i.test(message))) {
-            state.bad[f] = 1;
-            sawBadKey = true;
-            lastError = new Error(`المفتاح ${mask(key)} غير صالح أو موقوف.`);
-            continue;
-          }
-          if (status === 429) {
-            state.cool[`${f}|${model}`] = Date.now() + (retryAfterSeconds(data) || 60) * 1000;
-            sawQuota = true;
-            lastError = new Error('وصلت المفاتيح لحد الاستخدام المؤقت.');
-            continue;
-          }
-          if (status === 404) {
-            lastError = new Error(`النموذج ${model} غير متاح لمفتاحك.`);
-            continue outer;
-          }
-          if (status >= 500 || status === 408) {
-            sawBusy = true;
-            lastError = new Error('خوادم Gemini مشغولة الحين.');
-            continue outer;
-          }
-          lastError = new Error(`Gemini: ${message.slice(0, 200)}`);
-          continue outer;
+      // Main model gets two tries for every one of each backup model, spread over different keys.
+      function buildCandidates() {
+        const perModel = models.map((model, m) => {
+          const order = keyOrder(keys, state, model);
+          const shift = order.length ? (m * 2 + rounds) % order.length : 0;
+          return order.slice(shift).concat(order.slice(0, shift)).map((keyIndex) => ({ model, keyIndex }));
+        });
+        const out = [];
+        let added = true;
+        while (added) {
+          added = false;
+          perModel.forEach((list, m) => {
+            for (let t = 0; t < (m === 0 ? 2 : 1) && list.length; t += 1) { out.push(list.shift()); added = true; }
+          });
         }
+        candidates = out;
+        cursor = 0;
+      }
+      buildCandidates();
+
+      function nextCandidate() {
+        while (cursor < candidates.length) {
+          const c = candidates[cursor++];
+          if (skipModel.has(c.model) || state.bad[fingerprint(keys[c.keyIndex])]) continue;
+          return c;
+        }
+        return null;
+      }
+
+      async function attempt(c, remaining) {
+        const key = keys[c.keyIndex];
+        const f = fingerprint(key);
+        const withThinking = !noThinking.has(c.model);
+        const generationConfig = { maxOutputTokens: maxTokens };
+        if (json) generationConfig.responseMimeType = 'application/json';
+        if (withThinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
+        const body = JSON.stringify({ contents, systemInstruction: { parts: [{ text: system }] }, generationConfig });
+        let response;
+        try {
+          response = await request(`${ENDPOINT}/${encodeURIComponent(c.model)}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+            body,
+            timeoutMs: Math.min(60000, remaining)
+          });
+        } catch (error) {
+          const timedOut = error?.name === 'AbortError' || /time.?out/i.test(String(error?.message));
+          sawBusy = true;
+          lastError = new Error(timedOut ? 'Gemini تأخر في الرد.' : 'تعذر الاتصال بـ Gemini. تأكد من الإنترنت.');
+          if (!timedOut) await sleep(700);
+          return { ok: false };
+        }
+        let data = null;
+        try { data = JSON.parse(response.text || 'null'); } catch {}
+        const status = Number(response.status) || 0;
+        if (status >= 200 && status < 300) {
+          const text = extractText(data);
+          if (text) return { ok: true, text, model: c.model, keyIndex: c.keyIndex, f };
+          const reason = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason || '';
+          lastError = new Error(reason === 'MAX_TOKENS' ? 'الرد كان أطول من الحد. جرّب مرة ثانية.' : `Gemini ما رجّع إجابة${reason ? ` (${reason})` : ''}.`);
+          sawBusy = true;
+          return { ok: false };
+        }
+        const message = String(data?.error?.message || `HTTP ${status}`);
+        if (status === 400 && withThinking && /thinking/i.test(message)) {
+          noThinking.add(c.model);
+          return { ok: false, again: c };
+        }
+        if (status === 401 || status === 403 || (status === 400 && /api[ _-]?key/i.test(message))) {
+          state.bad[f] = 1;
+          sawBadKey = true;
+          lastError = new Error(`المفتاح ${mask(key)} غير صالح أو موقوف.`);
+          return { ok: false };
+        }
+        if (status === 429) {
+          state.cool[`${f}|${c.model}`] = Date.now() + (retryAfterSeconds(data) || 60) * 1000;
+          sawQuota = true;
+          lastError = new Error('وصلت المفاتيح لحد الاستخدام المؤقت.');
+          return { ok: false };
+        }
+        if (status === 404) {
+          skipModel.add(c.model);
+          lastError = new Error(`النموذج ${c.model} غير متاح لمفتاحك.`);
+          return { ok: false };
+        }
+        sawBusy = true;
+        lastError = status >= 500 || status === 408 ? new Error('خوادم Gemini مشغولة الحين.') : new Error(`Gemini: ${message.slice(0, 200)}`);
+        return { ok: false };
+      }
+
+      const result = await new Promise((resolve) => {
+        let inFlight = 0;
+        let settled = false;
+        let hedgeTimer = null;
+        let waiting = false;
+        const launch = () => {
+          if (settled || waiting) return;
+          clearTimeout(hedgeTimer);
+          const remaining = deadline - Date.now();
+          let c = remaining > 5000 ? nextCandidate() : null;
+          if (!c && remaining > 15000 && rounds < 3 && (sawBusy || sawQuota) && !inFlight) {
+            // Everything failed for now: take a short breath and go round all keys and models again.
+            rounds += 1;
+            waiting = true;
+            setTimeout(() => { waiting = false; buildCandidates(); launch(); }, 1500 * rounds);
+            return;
+          }
+          if (!c) { if (!inFlight) { settled = true; resolve(null); } return; }
+          inFlight += 1;
+          attempt(c, remaining).then((outcome) => {
+            inFlight -= 1;
+            if (settled) return;
+            if (outcome.ok) { settled = true; clearTimeout(hedgeTimer); resolve(outcome); return; }
+            if (outcome.again) candidates.splice(cursor, 0, outcome.again);
+            launch();
+          }, () => { inFlight -= 1; if (!settled) launch(); });
+          if (inFlight < MAX_PARALLEL) hedgeTimer = setTimeout(launch, hedgeMs);
+        };
+        launch();
+      });
+
+      if (result) {
+        state.next = (result.keyIndex + 1) % keys.length;
+        delete state.bad[result.f];
+        delete state.cool[`${result.f}|${result.model}`];
+        state.lastModel = result.model;
+        await saveState(state);
+        return { text: result.text, model: result.model, keyIndex: result.keyIndex };
       }
       await saveState(state);
       if (sawQuota && !sawBusy) throw codedError('كل المفاتيح وصلت لحد الاستخدام المؤقت. انتظر دقيقة أو أضف مفتاح ثاني.', 'quota');
       if (sawBadKey && !sawQuota && !sawBusy) throw codedError('المفاتيح المحفوظة مرفوضة من Google. تأكد منها في الإعدادات.', 'bad-key');
-      if (sawBusy) throw codedError('Gemini مشغول أو تأخر. جرّبت كل النماذج البديلة. أعد المحاولة بعد شوي.', 'busy');
+      if (sawBusy) throw codedError('Gemini مشغول أو تأخر. جرّبت كل المفاتيح والنماذج أكثر من مرة. أعد المحاولة بعد شوي.', 'busy');
       throw lastError || codedError('تعذر الحصول على إجابة من Gemini.', 'failed');
     }
 
@@ -432,10 +518,52 @@
 
     async function solve(page) {
       const { settings } = await readAll();
-      const fields = Array.isArray(page?.fields) ? page.fields.slice(0, 400) : [];
+      const allFields = Array.isArray(page?.fields) ? page.fields.slice(0, 400) : [];
       const images = imageParts(page?.images);
-      if (!String(page?.text || '').trim() && !fields.length && !images.count) {
+      if (!String(page?.text || '').trim() && !allFields.length && !images.count) {
         throw codedError('ما لقيت شي أقرأه في الصفحة.', 'empty');
+      }
+      // Questions answered before (e.g. the same homework again) are filled from memory.
+      let memory = {};
+      try { memory = (await store.get(MEMORY_KEY)) || {}; } catch {}
+      if (!memory || typeof memory !== 'object' || Array.isArray(memory)) memory = {};
+      const remembered = [];
+      const fields = [];
+      for (const field of allFields) {
+        const key = memoKey(page?.title, field);
+        const saved = key && memory[key];
+        if (saved && typeof saved === 'object') {
+          try {
+            const check = validateAnswer({ actions: [{ ...saved, id: field.id }] }, [field]);
+            if (check.actions.length) { remembered.push(check.actions[0]); continue; }
+          } catch {}
+        }
+        fields.push(field);
+      }
+      const remember = async (actions, unsure) => {
+        try {
+          const byId = new Map(allFields.map((field) => [field.id, field]));
+          let changed = false;
+          for (const action of actions) {
+            if (unsure.includes(action.fieldId)) continue;
+            const key = memoKey(page?.title, byId.get(action.fieldId) || {});
+            if (!key) continue;
+            const { fieldId, ...rest } = action;
+            const value = { ...rest, value: rest.value, options: rest.optionIds, order: rest.order, pairs: rest.pairs, at: Date.now() };
+            memory[key] = value;
+            changed = true;
+          }
+          if (!changed) return;
+          const entries = Object.entries(memory);
+          if (entries.length > MEMORY_MAX) {
+            entries.sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0));
+            memory = Object.fromEntries(entries.slice(0, MEMORY_MAX));
+          }
+          await store.set(MEMORY_KEY, memory);
+        } catch {}
+      };
+      if (!fields.length && remembered.length) {
+        return { actions: remembered, unsure: [], skip: [], unanswered: [], model: 'memory', secondPass: 0, remembered: remembered.length, summary: `كل الأسئلة محفوظة من قبل: ${remembered.length} إجابة.` };
       }
       const first = await generate({
         system: SOLVE_SYSTEM,
@@ -473,6 +601,9 @@
       }
       missing = fields.filter((field) => !answered().has(field.id) && !result.skip.includes(field.id));
       result.unanswered = missing.map((field) => field.id);
+      await remember(result.actions, result.unsure);
+      result.actions.push(...remembered);
+      result.remembered = remembered.length;
       if (!result.summary) result.summary = fields.length ? `جهّزت ${result.actions.length} إجابة من ${fields.length} خانة.` : 'تم تحليل الصفحة.';
       return result;
     }
@@ -532,7 +663,9 @@
       return encodeSetup({ k: keys, m: settings.model, s: settings.siteUrl });
     }
 
-    return { getInfo, saveSettings, addKeys, setKeys, removeKey, resetKeyHealth, solve, chat, test, importSetup, exportSetup };
+    async function clearMemory() { await store.set(MEMORY_KEY, {}); return true; }
+
+    return { getInfo, saveSettings, addKeys, setKeys, removeKey, resetKeyHealth, clearMemory, solve, chat, test, importSetup, exportSetup };
   }
 
   // Setup links carry keys in the URL fragment (never sent to any server).

@@ -421,6 +421,11 @@
           switchRow('autoSubmit', 'التسليم التلقائي في وضع مدرستي', 'يسلّم بعد عد تنازلي، فقط إذا تعبّت كل الخانات بنجاح.'),
           switchRow('bubble', 'الزر العائم في كل المواقع', host.openSettings ? 'إذا طفيته، افتح الأداة من أيقونة الإضافة أو Ctrl+Shift+U.' : 'إذا طفيته يظهر في مدرستي وموقع الأداة فقط.')),
         h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', onclick: () => showReport(settingsView) }, 'تقرير مشكلة (للمطوّر)')),
+        h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', onclick: async (event) => {
+          if (!host.ai.clearMemory) return;
+          await host.ai.clearMemory();
+          event.target.textContent = 'انمسحت ✓';
+        } }, 'مسح الإجابات المحفوظة')),
         h('div', { class: 'muted center', style: 'margin-top:12px' }, `AI Solver ${host.version} · ${host.platform === 'extension' ? 'إضافة المتصفح' : 'سكربت الجوال'}`)
       );
     }
@@ -628,6 +633,7 @@
           : result.actions.length ? `جهّزت ${result.actions.length} إجابة. اضغط «تعبئة الإجابات».` : page.fields.length ? 'ما طلعت إجابات للخانات.' : 'الإجابات تحت.';
         if (!page.fields.length && !result.notes) message = 'ما لقيت خانات إجابة في الصفحة. جرّب تبويب «اسأل».';
         if (!page.fullPage) message += ' (بعض المحتوى ممكن ما تحمّل)';
+        if (raw?.remembered) message += ` (${raw.remembered} من الإجابات المحفوظة)`;
         message += `\nقراءة ${S.timings.read}ث · تفكير ${S.timings.think}ث${S.report ? ` · تعبئة ${S.timings.fill}ث` : ''}`;
         setStatus(message, failed || result.unanswered.length ? 'warn' : 'ok');
         return { ok: true, page, result, report: S.report };
@@ -836,14 +842,14 @@
         });
     }
 
-    async function settle(maxMs = 8000, quietMs = 900) {
+    async function settle(maxMs = 6000, quietMs = 350) {
       const started = Date.now();
       let last = Date.now();
       const observer = new MutationObserver(() => { last = Date.now(); });
       try { observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true }); } catch {}
       try {
         while (Date.now() - started < maxMs) {
-          await sleep(200);
+          await sleep(100);
           if (Date.now() - last >= quietMs && !loadingVisible()) break;
         }
       } finally {
@@ -851,19 +857,30 @@
       }
     }
 
-    async function waitForChange(beforeUrl, timeout = 12000) {
+    function pageHash() { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } }
+
+    // Click, then return as soon as the page reacts (new address, new content), not after a fixed wait.
+    async function clickAndWait(entry, timeout = 10000) {
+      const beforeUrl = location.href;
+      const textBefore = pageHash();
+      await P.clickAction(entry);
+      return waitForChange(beforeUrl, timeout, textBefore);
+    }
+
+    async function waitForChange(beforeUrl, timeout = 12000, textBefore = null) {
       const started = Date.now();
-      const textNow = () => { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } };
-      const textBefore = textNow();
+      const textNow = pageHash;
+      if (textBefore === null) textBefore = textNow();
+      else if (location.href !== beforeUrl || textNow() !== textBefore) return true;
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       try { observer.observe(document.body, { subtree: true, childList: true }); } catch {}
       try {
         while (Date.now() - started < timeout) {
-          await sleep(250);
+          await sleep(100);
           if (location.href !== beforeUrl) return true;
-          if (mutations > 40 && Date.now() - started > 800) return true;
-          if (mutations > 0 && Date.now() - started > 600 && textNow() !== textBefore) return true;
+          if (mutations > 40 && Date.now() - started > 300) return true;
+          if (Date.now() - started > 150 && textNow() !== textBefore) return true;
         }
         return false;
       } finally {
@@ -904,8 +921,10 @@
     async function classify() {
       const actions = await P.findActions();
       const quick = await P.collect({ light: true });
-      if (quick.count > 0 && (actions.submit.length || actions.next.length || quick.count >= actions.start.length)) return { type: 'homework', actions };
-      if (actions.start.length) return { type: 'list', actions };
+      if (quick.count > 0 && (actions.submit.length || actions.next.length)) return { type: 'homework', actions };
+      // A list of homework: «حل الواجب» buttons, or page numbers under the list.
+      if (actions.start.length || (actions.pager && quick.count === 0)) return { type: 'list', actions };
+      if (quick.count > 0) return { type: 'homework', actions };
       return { type: 'unknown', actions };
     }
 
@@ -916,7 +935,7 @@
         if (!actions.dismiss?.length) return;
         runStatus(`أسكّر النافذة («${short(actions.dismiss[0].label, 20)}»)…`, run);
         await P.clickAction(actions.dismiss[0]);
-        await sleep(900);
+        await sleep(350);
       }
     }
 
@@ -927,18 +946,17 @@
       if (done) run.solved = (run.solved || 0) + 1;
       run.current = null;
       await saveRun(run);
-      await sleep(1500);
       // Many sites show the result with a «عودة» button that leads back to the list
       // (often without changing the address): press it first.
-      await settle(5000, 700);
+      await settle(3000, 300);
       await closeNotices(run);
       const actions = await P.findActions();
-      if (actions.back?.length) {
+      const onList = actions.start.length > 0 || Boolean(actions.pager);
+      if (actions.back?.length && !onList) {
         runStatus(`أضغط «${short(actions.back[0].label, 25)}»…`, run);
         const before = location.href;
-        await P.clickAction(actions.back[0]);
-        await waitForChange(before, 8000);
-        await settle();
+        await clickAndWait(actions.back[0], 8000);
+        await settle(4000, 300);
         if (!(await getRun())) return 'stop';
         if (location.href !== before) return 'next';
       }
@@ -980,10 +998,10 @@
       if (actions.next.length || actions.submit.length) return actions;
       // The finish button often renders only near the bottom.
       try { window.scrollTo(0, document.documentElement.scrollHeight); } catch {}
-      await sleep(1200);
+      await sleep(400);
       actions = await P.findActions();
       if (!actions.next.length && !actions.submit.length) {
-        await settle(4000, 700);
+        await settle(2500, 350);
         actions = await P.findActions();
       }
       return actions;
@@ -1012,7 +1030,7 @@
           if (choice === 'skip') return leaveHomework(false);
           runStatus('تمام، أكمل…', run);
         }
-        await sleep(700);
+        await sleep(150);
         const signature = pageSignature(outcome.page);
         let actions = await findPageActions();
 
@@ -1028,9 +1046,7 @@
           }
           visited.add(signature);
           runStatus(`أنتقل للصفحة التالية («${short(actions.next[0].label, 25)}»)…`, run);
-          const before = location.href;
-          await P.clickAction(actions.next[0]);
-          await waitForChange(before, 10000);
+          await clickAndWait(actions.next[0], 10000);
           await settle();
           continue;
         }
@@ -1039,7 +1055,7 @@
         if (!actions.submit.length && actions.save?.length) {
           runStatus(`أضغط «${short(actions.save[0].label, 25)}»…`, run);
           await P.clickAction(actions.save[0]);
-          await settle(8000, 800);
+          await settle(5000, 400);
           actions = await findPageActions();
         }
 
@@ -1064,14 +1080,14 @@
           let confirmed = false;
           await P.clickAction(target);
           for (let i = 0; i < 3; i += 1) {
-            await sleep(1100);
+            await sleep(i ? 500 : 700);
             const after = await P.findActions();
             if (!after.confirm.length) break;
             runStatus(`أأكّد («${short(after.confirm[0].label, 20)}»)…`, run);
             await P.clickAction(after.confirm[0]);
             confirmed = true;
           }
-          await settle(8000, 800);
+          await settle(5000, 400);
           const after = await P.findActions();
           // Nothing happened at all: same address, same text, no dialog, button still there.
           const stillThere = !confirmed && location.href === before && pageText() === textBefore &&
@@ -1100,18 +1116,44 @@
       const run = await getRun();
       if (!run) return 'stop';
       run.listUrl = location.href;
-      const pending = actions.start.filter((entry) => !run.handled.includes(entry.sig) && (run.attempts[entry.sig] || 0) < 2);
-      if (!pending.length) return 'done';
-      const target = pending[0];
-      run.attempts[target.sig] = (run.attempts[target.sig] || 0) + 1;
-      run.current = { sig: target.sig, title: target.title };
+      run.seen = run.seen || {};
+      const pageNo = actions.pager?.current || 1;
+      // The same homework can be listed more than once: count the copies, open each one once.
+      const groups = new Map();
+      for (const entry of actions.start) {
+        const key = `${pageNo}|${entry.sig}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(entry);
+      }
+      let target = null;
+      let targetKey = '';
+      for (const [key, copies] of groups) {
+        run.seen[key] = Math.max(run.seen[key] || 0, copies.length);
+        const opened = run.attempts[key] || 0;
+        if (opened >= run.seen[key]) continue;
+        // Copies that vanished after being solved no longer take a place in the list.
+        const removed = run.seen[key] - copies.length;
+        const index = Math.max(0, opened - removed);
+        if (index < copies.length) { target = copies[index]; targetKey = key; break; }
+      }
+      if (!target) {
+        // Nothing left on this page: move to the next page of the list.
+        const nextPage = actions.pager?.next;
+        run.pagesWalked = (run.pagesWalked || 0) + 1;
+        if (!nextPage || run.pagesWalked > 40) { await saveRun(run); return 'done'; }
+        await saveRun(run);
+        runStatus(`أنتقل لصفحة الواجبات التالية${actions.pager?.current ? ` (${actions.pager.current + 1})` : ''}…`, run);
+        await clickAndWait(nextPage, 8000);
+        return 'page';
+      }
+      run.pagesWalked = 0;
+      run.attempts[targetKey] = (run.attempts[targetKey] || 0) + 1;
+      run.current = { sig: targetKey, title: target.title };
       await saveRun(run);
       runStatus(`أفتح: ${short(target.title, 50)}`, run);
-      await sleep(900);
+      await sleep(100);
       if (!(await getRun())) return 'stop';
-      const before = location.href;
-      await P.clickAction(target);
-      await waitForChange(before, 12000);
+      await clickAndWait(target, 12000);
       return 'opened';
     }
 
@@ -1145,7 +1187,7 @@
           await closeNotices(run);
           // Back on the list with nothing left to open: the job is done.
           if (run.listUrl && location.href === run.listUrl && unknown >= 2) { await finishRun(); break; }
-          if (unknown < 3) { await sleep(2500); continue; }
+          if (unknown < 3) { await sleep(1000); continue; }
           if (run.listUrl && location.href !== run.listUrl) {
             runStatus('أرجع لقائمة الواجبات…', run);
             location.href = run.listUrl;
