@@ -181,6 +181,13 @@
     hostEl.style.cssText = 'all:initial!important;position:fixed!important;inset:0 auto auto 0!important;width:0!important;height:0!important;z-index:2147483647!important;pointer-events:none!important;display:block!important;visibility:visible!important;opacity:1!important;transform:none!important;filter:none!important;';
     (document.documentElement || document.body).appendChild(hostEl);
     const shadow = hostEl.attachShadow({ mode: 'closed' });
+    // Constructed sheets are not blocked by a page's Content-Security-Policy (strict sites,
+    // Safari). The <style> copy is a fallback for browsers without them.
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(CSS);
+      shadow.adoptedStyleSheets = [sheet];
+    } catch {}
     shadow.append(h('style', {}, CSS));
     const rootEl = h('div', { class: 'root' });
     shadow.append(rootEl);
