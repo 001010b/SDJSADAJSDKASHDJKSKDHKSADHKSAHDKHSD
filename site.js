@@ -62,7 +62,7 @@
   function buildSetup() {
     const keys = AISolverAI.normalizeKeys($('keys').value);
     if (!keys.length) {
-      setStatus('ما لقيت مفتاح صحيح. مفتاح Gemini يبدأ عادة بـ AIza.', 'bad');
+      setStatus('ما لقيت مفتاح صحيح. انسخ المفتاح كامل من Google AI Studio (يبدأ بـ AQ. أو AIza).', 'bad');
       return '';
     }
     return AISolverAI.encodeSetup({ k: keys, s: siteBase() });
