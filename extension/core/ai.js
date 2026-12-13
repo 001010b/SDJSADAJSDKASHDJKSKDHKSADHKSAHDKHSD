@@ -19,7 +19,7 @@
 
   const DEFAULT_SETTINGS = Object.freeze({
     model: DEFAULT_MODEL,
-    thinking: 'high',      // low | medium | high
+    thinking: 'medium',    // low | medium | high
     autoFill: true,        // fill the page right after solving
     bubble: true,          // show the floating button on every site
     autoSubmit: true,      // Madrasati mode: submit automatically when everything was filled
@@ -322,7 +322,7 @@
       return ready.length ? ready : ring;
     }
 
-    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 240000 }) {
+    async function generate({ system, contents, json = false, thinking = 'medium', maxTokens = 16384, deadlineMs = 150000 }) {
       const { keys, settings, state } = await readAll();
       if (!keys.length) throw codedError('ما فيه مفتاح Gemini محفوظ. افتح الإعدادات وأضف مفتاحك (مرة وحدة بس).', 'no-keys');
       const models = [...new Set([sanitizeModel(settings.model), ...FALLBACK_MODELS])];
@@ -353,7 +353,7 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
               body,
-              timeoutMs: Math.min(modelIndex === 0 ? 160000 : 100000, remaining)
+              timeoutMs: Math.min(modelIndex === 0 ? 80000 : 55000, remaining)
             });
           } catch (error) {
             const timedOut = error?.name === 'AbortError' || /time.?out/i.test(String(error?.message));
@@ -457,9 +457,9 @@
             system: SOLVE_SYSTEM,
             contents: [{ role: 'user', parts: [{ text: buildSolvePrompt(page, fields, images.count, missing.map((f) => f.id)) }, ...images.parts] }],
             json: true,
-            thinking: 'high',
+            thinking: settings.thinking === 'low' ? 'low' : 'medium',
             maxTokens: 24576,
-            deadlineMs: 150000
+            deadlineMs: 70000
           });
           const extra = validateAnswer(parseJsonLoose(second.text), missing);
           const have = answered();

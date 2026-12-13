@@ -20,7 +20,7 @@
 
   const SENSITIVE_RE = /pass(?:word|wd)?\b|e-?mail|phone|mobile|\btel\b|user.?name|login|sign.?in|search|\bquery\b|token|csrf|\botp\b|one.?time|verification|credit|card.?(?:num|no)|\bcvv\b|\bcvc\b|iban|payment|billing|address|postal|zip.?code|captcha|national.?id|هوية|الجوال|كلمة.?المرور|كلمة.?السر|بحث|البريد/i;
   const QUESTION_NUM_RE = /(?:^|\n)\s*(?:س|سؤال|السؤال|Q|question)?\s*[0-9٠-٩]{1,3}\s*[:\-.)ـ/]/i;
-  const ACTION_LABEL_RE = /^(?:إرسال|ارسال|تسليم|إنهاء|انهاء|التالي|السابق|متابعة|استمرار|حفظ|تأكيد|تاكيد|تحقق|ابدأ|بدء|دخول|خروج|إغلاق|اغلاق|رجوع|عودة|إلغاء|الغاء|عرض الحل|إظهار الحل|اظهر الحل|تلميح|مسح|إعادة|اعادة|submit|send|finish|complete|next|previous|prev|back|continue|save|cancel|close|check|verify|start|show answer|hint|reset|clear|retry)(?:\s|$|[،:!.])/i;
+  const ACTION_LABEL_RE = /^(?:إرسال|ارسال|تسليم|إنهاء|انهاء|التالي|السابق|متابعة|استمرار|حفظ|تأكيد|تاكيد|تحقق|ابدأ|بدء|دخول|خروج|إغلاق|اغلاق|رجوع|عودة|إلغاء|الغاء|عرض الحل|إظهار الحل|اظهار الحل|اظهر الحل|إظهار النتيجة|اظهار النتيجة|إظهار النتائج|اظهار النتائج|عرض النتيجة|عرض النتائج|تلميح|مسح|إعادة|اعادة|submit|send|finish|complete|next|previous|prev|back|continue|save|cancel|close|check|verify|start|show answer|hint|reset|clear|retry)(?:\s|$|[،:!.])/i;
   const QUESTION_RE = /[؟?]|(?:^|[\s:،.(])(?:اختر|اختاري|اختار|حدد|حددي|ضع|ضعي|السؤال|سؤال|ما|ماذا|من|متى|أين|اين|أي|اي|كم|كيف|لماذا|هل|قارن|صل|صلي|وصل|رتب|رتبي|أكمل|اكمل|أكملي|املأ|املأي|أوجد|اوجد|احسب|احسبي|علل|عللي|اشرح|عرف|عرّف|صنف|استنتج|choose|select|which|what|who|when|where|why|how|match|order|complete|fill|find|calculate|true|false)(?:$|[\s:،.)])/iu;
   const PLACEHOLDER_RE = /^(?:|-+|—+|_+|\.{2,}|…|\?|اختر.*|اختار.*|إختر.*|اختيار.*|اختاري.*|حدد.*|select.*|choose.*|please.*|pick.*|none)$/i;
 
@@ -1713,31 +1713,122 @@
     return best || el;
   }
 
+  // Labels are matched by the words they contain, not exactly: sites add arrows,
+  // icons and extra words («حفظ وتسليم ←», «إظهار النتيجة»).
+  const ACTION_CLICK_SEL = 'a,button,input[type="button" i],input[type="submit" i],input[type="image" i],[role="button"],[onclick],[class*="btn" i],[class*="button" i],[id*="submit" i],[id*="next" i],[tabindex]:not([tabindex="-1"])';
+  const ICON_WORD_RE = /\b(?:arrow_(?:back|forward|left|right)(?:_ios(?:_new)?)?|chevron_(?:left|right)|navigate_(?:next|before)|keyboard_arrow_(?:left|right)|keyboard_double_arrow_(?:left|right)|send|done|done_all|check|check_circle|task_alt|save|east|west|visibility|fact_check|grading|assignment_turned_in)\b/gi;
+  const SUBMIT_WORD_RE = /(?:^|[\s/-])و?(?:تسليم|سلّم|سلم|إرسال|ارسال|أرسل|ارسل|إنهاء|انهاء|أنهِ|انهي|اعتماد|اعتمد)(?:$|[\s/-])|(?:إ|ا)ظهار\s*(?:ال)?نتي?ج[ةه]|(?:إ|ا)ظهار\s*(?:ال)?نتائج|عرض\s*(?:ال)?نتي?ج[ةه]|عرض\s*(?:ال)?نتائج|^(?:submit|submit answers?|finish|finish (?:quiz|test|attempt)|turn in|hand in|send|done|complete|show (?:my )?(?:result|score)s?|check answers?)$/i;
+  const SUBMIT_NOT_RE = /تم\s|غير\s|لم\s|إلغاء|الغاء|حالة|موعد|تاريخ|المسلم|المرسل|سجل|رسالة|رسائل|بريد|إشعار|اشعار|تقرير|طباعة|تحميل|السابق|cancel|status|message|print|download|previous/i;
+  const NEXT_WORD_RE = /(?:^|[\s/-])و?(?:التالي|التالى|التالية|متابعة|تابع|استمرار|استمر)(?:$|[\s/-])|^(?:next|next (?:question|page)|continue|save (?:and|&) (?:next|continue))$/i;
+  const NEXT_NOT_RE = /السابق|previous|prev\b|back|رجوع|عودة|الدرس التالي|الوحدة التالية|الواجب التالي/i;
+  const SAVE_WORD_RE = /^(?:حفظ|احفظ|حفظ الإجابة|حفظ الاجابة|حفظ الإجابات|حفظ الاجابات|حفظ الحل|حفظ التغييرات|حفظ مؤقت|save|save answers?|save progress)$/i;
+  const CONFIRM_WORD_RE = /(?:^|\s)(?:نعم|تأكيد|تاكيد|أكد|اكد|موافق|تسليم|سلّم|سلم|إرسال|ارسال|متأكد|متاكد|إظهار|اظهار|استمرار|ok|okay|yes|confirm|submit|continue)(?:$|\s|[،,!.])/i;
+  const CONFIRM_NOT_RE = /^(?:لا|إلغاء|الغاء|رجوع|عودة|إغلاق|اغلاق|no|cancel|close|back)$|إلغاء|الغاء|cancel/i;
+  const MODAL_SEL = `${DIALOG_SEL},[class*="modal" i],[class*="dialog" i],[class*="popup" i],[class*="swal" i],[class*="confirm" i],[class*="overlay" i]`;
+
+  function actionLabel(el) {
+    let raw = el instanceof HTMLInputElement
+      ? (el.value || el.getAttribute('aria-label') || el.title || el.alt || '')
+      : (accessibleText(el, 120) || el.getAttribute('title') || '');
+    raw = String(raw)
+      .replace(ICON_WORD_RE, ' ')
+      .replace(/[←→‹›«»<>⟵⟶⟸⟹➜➔➝➞▶◀►◄✓✔❯❮⮕⬅]/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{E000}-\u{F8FF}]/gu, ' ');
+    return norm(raw, 80).replace(/^[\s.:،,!-]+|[\s.:،,!-]+$/g, '').trim();
+  }
+
+  const isDisabledAction = (el) => Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true' ||
+    (typeof el.className === 'string' && /(?:^|\s)(?:disabled|is-disabled|btn-disabled)(?:\s|$)/i.test(el.className)) ||
+    (() => { try { return getComputedStyle(el).pointerEvents === 'none'; } catch { return false; } })();
+
+  // Plain elements made clickable by script (no role, no button class), e.g. a green
+  // <div>إظهار النتيجة</div>. Only the outermost element of the pointer area counts.
+  function pointerActions() {
+    const out = [];
+    for (const el of qsa('div,span,li,td,p,strong,b,label,h3,h4,h5,h6,section,footer')) {
+      if (el.childElementCount > 4 || isOurs(el)) continue;
+      const raw = el.textContent || '';
+      if (raw.length > 200) continue;
+      const text = norm(raw, 60);
+      if (!text || text.length > 45) continue;
+      if (!SUBMIT_WORD_RE.test(text) && !NEXT_WORD_RE.test(text) && !CONFIRM_WORD_RE.test(text) && !SAVE_WORD_RE.test(text) && !START_RE.test(text)) continue;
+      try {
+        if (getComputedStyle(el).cursor !== 'pointer') continue;
+        const up = parentOf(el);
+        if (up instanceof Element && getComputedStyle(up).cursor === 'pointer') continue;
+      } catch { continue; }
+      out.push(el);
+    }
+    return out;
+  }
+
   function findActionsLocal() {
     refreshRoots();
     actionEls = [];
-    const out = { start: [], next: [], submit: [], confirm: [] };
-    const nodes = qsa('a[href],button,[role="button"],input[type="button" i],input[type="submit" i],[onclick]')
-      .filter((el) => !isOurs(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && isShown(el));
+    const out = { start: [], next: [], submit: [], confirm: [], save: [], disabled: [] };
+    const seen = [];
+    const base = qsa(ACTION_CLICK_SEL);
+    const extra = pointerActions().filter((el) => !base.some((other) => other === el || other.contains(el) || el.contains(other)));
+    const nodes = [...base, ...extra].filter((el) => !isOurs(el) && isShown(el) &&
+      !el.closest('nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[hidden],[inert]'));
     for (const el of nodes) {
-      const label = norm(el instanceof HTMLInputElement ? el.value : accessibleText(el, 80), 80).replace(/[←→‹›«»]/g, (c) => (c === '›' || c === '»' ? c : '')).trim();
-      if (!label || label.length > 40) continue;
-      const add = (kind, extra = {}) => {
-        const index = actionEls.push(el) - 1;
-        out[kind].push({ frame: -1, index, label, ...extra });
-      };
-      const inDialog = Boolean(el.closest(DIALOG_SEL));
-      if (inDialog && CONFIRM_RE.test(label)) add('confirm');
-      else if (SUBMIT_RE.test(label)) add('submit');
-      else if (NEXT_RE.test(label)) add('next');
+      const label = actionLabel(el);
+      const meta = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('name') || ''}`.toLowerCase();
+      if (label.length > 45 || label.split(/\s+/).length > 6) continue;
+      if (!label && !/submit|finish|next/.test(meta)) continue;
+      const inModal = Boolean(el.closest(MODAL_SEL));
+      let kind = '';
+      if (inModal && label && CONFIRM_WORD_RE.test(label) && !CONFIRM_NOT_RE.test(label)) kind = 'confirm';
+      else if (label && NEXT_WORD_RE.test(label) && !NEXT_NOT_RE.test(label)) kind = 'next';
+      else if (label && SUBMIT_WORD_RE.test(label) && !SUBMIT_NOT_RE.test(label)) kind = 'submit';
+      else if (label && SAVE_WORD_RE.test(label)) kind = 'save';
+      else if (!label && /submit|finish/.test(meta) && !/submitted|unsubmit/.test(meta)) kind = 'submit';
+      else if (!label && /(?:^|[\s_-])next(?:$|[\s_-])/.test(meta)) kind = 'next';
       if (START_RE.test(label) && !NOT_START_RE.test(label)) {
         const card = cardOf(el);
         const cardText = textOf(card, 700);
         const done = !NOT_DONE_RE.test(cardText) && DONE_RE.test(cardText);
-        if (!done) add('start', { sig: hash(`${cardText}|${label}`), title: norm(cardText.split('\n').find((line) => line.length > 3) || label, 70) });
+        if (!done) {
+          const index = actionEls.push(el) - 1;
+          out.start.push({ frame: -1, index, label, sig: hash(`${cardText}|${label}`), title: norm(cardText.split('\n').find((line) => line.length > 3) || label, 70) });
+        }
       }
+      if (!kind) continue;
+      // A wrapper and the real button inside it: keep the inner one.
+      if (seen.some((entry) => entry.kind === kind && (entry.el.contains(el) || el.contains(entry.el)))) {
+        const outer = seen.find((entry) => entry.kind === kind && entry.el.contains(el));
+        if (!outer) continue;
+        outer.el = el;
+        actionEls[outer.index] = el;
+        continue;
+      }
+      const disabled = isDisabledAction(el);
+      const rect = el.getBoundingClientRect();
+      const index = actionEls.push(el) - 1;
+      const entry = { frame: -1, index, label: label || meta.trim().slice(0, 30), kind, disabled, y: rect.top + (window.scrollY || 0) };
+      seen.push({ el, kind, index });
+      if (disabled) out.disabled.push(entry);
+      else out[kind].push(entry);
     }
+    // Lowest on the page first: the final submit/next button usually sits at the bottom.
+    for (const kind of ['next', 'submit', 'save']) out[kind].sort((a, b) => b.y - a.y);
     return out;
+  }
+
+  function describeLocal() {
+    refreshRoots();
+    const lines = [];
+    const buttons = [...qsa(ACTION_CLICK_SEL), ...pointerActions()].filter((el) => !isOurs(el) && isShown(el)).slice(0, 400);
+    const list = [];
+    for (const el of buttons) {
+      const label = actionLabel(el);
+      if (!label || label.length > 45) continue;
+      const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
+      list.push(`${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''}${cls ? '.' + cls : ''}${el.getAttribute('role') ? '[' + el.getAttribute('role') + ']' : ''}${isDisabledAction(el) ? ' (مقفل)' : ''} «${label.slice(0, 40)}»`);
+    }
+    lines.push(`أزرار (${list.length}): `, ...list.slice(-60).map((line) => `  ${line}`));
+    lines.push(`إطارات: ${frameElements().map((f) => { try { return new URL(f.src, location.href).host || 'srcdoc'; } catch { return '?'; } }).join(', ') || 'لا يوجد'}`);
+    return lines.join('\n');
   }
 
   function clickLocal(index) {
@@ -1884,7 +1975,7 @@
       const replies = await Promise.all(links.map((link) => link.request({ kind: 'actions' }, 5000)));
       replies.forEach((reply, frame) => {
         if (!reply) return;
-        for (const kind of ['start', 'next', 'submit', 'confirm']) {
+        for (const kind of ['start', 'next', 'submit', 'confirm', 'save', 'disabled']) {
           for (const entry of reply[kind] || []) out[kind].push({ ...entry, frame });
         }
       });
@@ -1920,6 +2011,7 @@
             else if (request.kind === 'undo') reply = await undo();
             else if (request.kind === 'actions') reply = await findActions();
             else if (request.kind === 'click') reply = { ok: clickLocal(request.index) };
+            else if (request.kind === 'describe') reply = { text: describeLocal() };
           } catch (error) {
             reply = { error: String(error?.message || error) };
           }
@@ -1929,7 +2021,16 @@
       });
     }
 
-    return { collect, apply, undo, findActions, clickAction, isTop };
+    async function describe() {
+      const parts = [`صفحة: ${location.host}${location.pathname}`, describeLocal()];
+      const links = await connectFrames(env);
+      const replies = await Promise.all(links.map((link) => link.request({ kind: 'describe' }, 5000)));
+      replies.forEach((reply, i) => { if (reply?.text) parts.push(`--- إطار ${i + 1}\n${reply.text}`); });
+      for (const link of links) link.close();
+      return parts.join('\n');
+    }
+
+    return { collect, apply, undo, findActions, clickAction, describe, isTop };
   }
 
   root.AISolverPage = {

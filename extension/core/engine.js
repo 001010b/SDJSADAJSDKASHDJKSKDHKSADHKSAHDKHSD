@@ -67,6 +67,8 @@
     .card{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
     .card h4{margin:0 0 2px;font-size:13px;font-weight:700}
     .muted{color:var(--muted);font-size:12px}
+    .report{margin-top:10px}.report textarea{width:100%;box-sizing:border-box;min-height:160px;font:11px/1.5 ui-monospace,Menlo,monospace;direction:ltr;unicode-bidi:plaintext;text-align:start;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:8px;user-select:text;-webkit-user-select:text}
+    .center{text-align:center}
     .status{margin-top:10px;font-size:12.5px;color:var(--muted);min-height:20px;white-space:pre-wrap}
     .status.ok{color:var(--ok)}.status.bad{color:var(--bad)}.status.warn{color:var(--warn)}
     .steps{display:flex;gap:6px;margin-top:12px}
@@ -147,6 +149,7 @@
     for (const [key, value] of Object.entries(attrs || {})) {
       if (value === undefined || value === null || value === false) continue;
       if (key === 'class') el.className = value;
+      else if (key === 'style') el.style.cssText = value;
       else if (key === 'html') el.innerHTML = value;
       else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
       else el.setAttribute(key, value === true ? '' : value);
@@ -403,7 +406,7 @@
       const datalist = h('datalist', { id: 'ais-models' }, ...MODELS.map((name) => h('option', { value: name })));
       model.addEventListener('change', () => saveSetting({ model: model.value }));
       const thinking = h('select', {},
-        ...[['high', 'أدق (أبطأ شوي)'], ['medium', 'متوازن'], ['low', 'سريع']].map(([value, label]) => h('option', { value, selected: S.settings.thinking === value }, label)));
+        ...[['high', 'أدق (أبطأ بكثير)'], ['medium', 'متوازن (مستحسن)'], ['low', 'سريع']].map(([value, label]) => h('option', { value, selected: S.settings.thinking === value }, label)));
       thinking.addEventListener('change', () => saveSetting({ thinking: thinking.value }));
 
       settingsView.replaceChildren(
@@ -417,7 +420,8 @@
           switchRow('secondPass', 'محاولة ثانية', 'إذا بقت خانات بدون إجابة يسأل مرة ثانية بتركيز أعلى.'),
           switchRow('autoSubmit', 'التسليم التلقائي في وضع مدرستي', 'يسلّم بعد عد تنازلي، فقط إذا تعبّت كل الخانات بنجاح.'),
           switchRow('bubble', 'الزر العائم في كل المواقع', host.openSettings ? 'إذا طفيته، افتح الأداة من أيقونة الإضافة أو Ctrl+Shift+U.' : 'إذا طفيته يظهر في مدرستي وموقع الأداة فقط.')),
-        h('div', { class: 'muted', style: 'margin-top:12px;text-align:center' }, `AI Solver ${host.version} · ${host.platform === 'extension' ? 'إضافة المتصفح' : 'سكربت الجوال'}`)
+        h('div', { class: 'row' }, h('button', { class: 'ghost', type: 'button', onclick: () => showReport(settingsView) }, 'تقرير مشكلة (للمطوّر)')),
+        h('div', { class: 'muted center', style: 'margin-top:12px' }, `AI Solver ${host.version} · ${host.platform === 'extension' ? 'إضافة المتصفح' : 'سكربت الجوال'}`)
       );
     }
 
@@ -585,10 +589,22 @@
         }
         setSteps('read');
         setStatus('أقرأ الصفحة كاملة…');
+        const timings = { read: 0, think: 0, fill: 0 };
+        let mark = Date.now();
         const page = await P.collect({ manualImage: S.manualImage });
+        timings.read = Math.round((Date.now() - mark) / 1000);
         setSteps('think');
-        setStatus(`أحل ${page.fields.length ? `${page.fields.length} خانة` : 'محتوى الصفحة'}${page.images.length ? ` مع ${page.images.length} صورة` : ''}… (ممكن ياخذ دقيقة)`);
-        const raw = await host.ai.solve(page);
+        mark = Date.now();
+        const thinkingText = `أحل ${page.fields.length ? `${page.fields.length} خانة` : 'محتوى الصفحة'}${page.images.length ? ` مع ${page.images.length} صورة` : ''}…`;
+        setStatus(thinkingText);
+        const ticker = setInterval(() => {
+          const secs = Math.round((Date.now() - mark) / 1000);
+          setStatus(`${thinkingText} ${secs}ث${secs > 45 ? ' (Gemini بطيء شوي، لا تسكّر الصفحة)' : ''}`);
+        }, 1000);
+        let raw;
+        try { raw = await host.ai.solve(page); } finally { clearInterval(ticker); }
+        timings.think = Math.round((Date.now() - mark) / 1000);
+        S.timings = { ...timings, fields: page.fields.length, images: page.images.length, model: raw?.model || '' };
         const list = (value) => (Array.isArray(value) ? value : []);
         const result = { ...raw, actions: list(raw?.actions), skip: list(raw?.skip), unsure: list(raw?.unsure), unanswered: list(raw?.unanswered), notes: String(raw?.notes || ''), summary: String(raw?.summary || '') };
         S.manualImage = '';
@@ -599,7 +615,9 @@
         if ((auto || S.settings.autoFill) && result.actions.length) {
           setSteps('fill');
           setStatus('أعبّي الخانات…');
+          mark = Date.now();
           S.report = await P.apply(result.actions);
+          S.timings.fill = Math.round((Date.now() - mark) / 1000);
         }
         setSteps('done');
         renderResults();
@@ -610,10 +628,12 @@
           : result.actions.length ? `جهّزت ${result.actions.length} إجابة. اضغط «تعبئة الإجابات».` : page.fields.length ? 'ما طلعت إجابات للخانات.' : 'الإجابات تحت.';
         if (!page.fields.length && !result.notes) message = 'ما لقيت خانات إجابة في الصفحة. جرّب تبويب «اسأل».';
         if (!page.fullPage) message += ' (بعض المحتوى ممكن ما تحمّل)';
+        message += `\nقراءة ${S.timings.read}ث · تفكير ${S.timings.think}ث${S.report ? ` · تعبئة ${S.timings.fill}ث` : ''}`;
         setStatus(message, failed || result.unanswered.length ? 'warn' : 'ok');
         return { ok: true, page, result, report: S.report };
       } catch (error) {
         setSteps(null);
+        S.lastError = error.message || String(error);
         setStatus(error.message || 'صار خطأ', 'bad');
         if (error.code === 'no-keys') { setupNotice.hidden = false; }
         return { ok: false, error };
@@ -723,8 +743,49 @@
       sub.textContent = text;
     }
 
+    async function showReport(where) {
+      const box = h('div', { class: 'card report' }, h('h4', {}, 'تقرير للمطوّر'), h('div', { class: 'muted' }, 'أجهّز التقرير…'));
+      where.prepend(box);
+      let text = '';
+      try {
+        const lines = [
+          `AI Solver ${host.version} · ${host.platform} · ${navigator.userAgent.slice(0, 120)}`,
+          `شاشة: ${window.innerWidth}x${window.innerHeight}`,
+          S.timings ? `آخر حل: قراءة ${S.timings.read}ث · تفكير ${S.timings.think}ث · تعبئة ${S.timings.fill}ث · خانات ${S.timings.fields} · صور ${S.timings.images} · ${S.timings.model}` : 'ما فيه حل سابق',
+          S.lastError ? `آخر خطأ: ${S.lastError}` : '',
+          `الإعدادات: تفكير ${S.settings.thinking} · نموذج ${S.settings.model} · تسليم تلقائي ${S.settings.autoSubmit}`
+        ];
+        if (S.page) {
+          lines.push(`الخانات (${S.page.fields.length}):`);
+          const results = new Map((S.report?.results || []).map((item) => [item.fieldId, item]));
+          for (const field of S.page.fields.slice(0, 40)) {
+            const item = results.get(field.id);
+            lines.push(`  ${field.id} ${field.type}/${field.control} ${item ? (item.ok ? 'تم' : `فشل: ${item.reason || ''}`) : '-'} · ${short(field.question, 60)}`);
+          }
+        }
+        const actions = await P.findActions();
+        lines.push(`أزرار مكتشفة: تسليم[${actions.submit.map((a) => a.label).join(' | ')}] التالي[${actions.next.map((a) => a.label).join(' | ')}] حفظ[${(actions.save || []).map((a) => a.label).join(' | ')}] مقفلة[${(actions.disabled || []).map((a) => a.label).join(' | ')}] بدء[${actions.start.length}]`);
+        lines.push(await P.describe());
+        text = lines.filter(Boolean).join('\n');
+      } catch (error) {
+        text = `ما قدرت أجهز التقرير: ${error.message}`;
+      }
+      const area = h('textarea', { readonly: true });
+      area.value = text;
+      const copy = h('button', { class: 'primary', type: 'button' }, 'نسخ التقرير');
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(text); copy.textContent = 'تم النسخ ✓'; }
+        catch { area.focus(); area.select(); try { document.execCommand('copy'); copy.textContent = 'تم النسخ ✓'; } catch { copy.textContent = 'حدّد النص وانسخه'; } }
+      });
+      box.replaceChildren(h('h4', {}, 'تقرير للمطوّر'),
+        h('div', { class: 'muted' }, 'انسخه وأرسله. فيه نصوص الأزرار والأسئلة بس، بدون مفاتيح.'),
+        area, h('div', { class: 'row' }, copy, h('button', { class: 'ghost', type: 'button', onclick: () => box.remove() }, 'إغلاق')));
+      body.scrollTop = 0;
+    }
+
     function waitForUser({ title, detail = '', buttons = ['continue', 'stop'] }) {
-      const labels = { continue: 'كمّلت — تابع', retry: 'أعد المحاولة', skip: 'تخطَّ هذا الواجب', stop: 'إيقاف' };
+      const labels = { continue: 'كمّلت — تابع', retry: 'أعد المحاولة', skip: 'تخطَّ هذا الواجب', stop: 'إيقاف', report: 'تقرير المشكلة' };
+      if (!buttons.includes('report')) buttons = [...buttons, 'report'];
       openPanel();
       switchTab('solve');
       bubble.classList.add('attention');
@@ -741,20 +802,20 @@
           h('div', { class: 'row waitrow' }, ...buttons.map((key) => h('button', {
             class: key === 'continue' || key === 'retry' ? 'primary' : `ghost${key === 'stop' ? ' danger' : ''}`,
             type: 'button',
-            onclick: () => finish(key)
+            onclick: () => (key === 'report' ? showReport(solveView) : finish(key))
           }, labels[key]))));
         body.scrollTop = Math.max(0, runBox.offsetTop - 60);
       });
     }
 
-    function countdown(seconds) {
+    function countdown(seconds, label = 'التسليم') {
       openPanel();
       return new Promise((resolve) => {
         let left = seconds;
         const counter = h('div', { class: 'count' }, String(left));
         const cancel = h('button', { class: 'ghost danger', type: 'button' }, 'إلغاء التسليم');
         runBox.hidden = false;
-        runBox.replaceChildren(h('div', { class: 'muted', style: 'text-align:center' }, 'كل الخانات تعبّت ✓ أسلّم الواجب خلال'), counter, h('div', { class: 'row' }, cancel));
+        runBox.replaceChildren(h('div', { class: 'muted center' }, `كل الخانات تعبّت ✓ أضغط «${label}» خلال`), counter, h('div', { class: 'row' }, cancel));
         const timer = setInterval(() => {
           left -= 1;
           counter.textContent = String(left);
@@ -766,10 +827,16 @@
 
     function loadingVisible() {
       return Array.from(document.querySelectorAll('[class*="spinner" i],[class*="loading" i],[class*="loader" i],[aria-busy="true"],.mat-progress-spinner,.mat-mdc-progress-spinner'))
-        .some((el) => P_LIB.isShown(el) && el.getBoundingClientRect().width < window.innerWidth * 0.95);
+        .some((el) => {
+          if (!P_LIB.isShown(el) || /lazy|loaded/i.test(String(el.className))) return false;
+          const rect = el.getBoundingClientRect();
+          if (rect.width >= window.innerWidth * 0.95 || rect.bottom < 0 || rect.top > window.innerHeight) return false;
+          try { if (Number(getComputedStyle(el).opacity) < 0.1) return false; } catch {}
+          return true;
+        });
     }
 
-    async function settle(maxMs = 12000, quietMs = 1000) {
+    async function settle(maxMs = 8000, quietMs = 900) {
       const started = Date.now();
       let last = Date.now();
       const observer = new MutationObserver(() => { last = Date.now(); });
@@ -875,7 +942,27 @@
       return lines;
     }
 
+    // What makes one page of questions different from the next.
+    function pageSignature(page) {
+      return P_LIB.hash((page?.fields || []).map((field) => field.question || field.label || '').join('|') || page?.text?.slice(0, 3000) || '');
+    }
+
+    async function findPageActions() {
+      let actions = await P.findActions();
+      if (actions.next.length || actions.submit.length) return actions;
+      // The finish button often renders only near the bottom.
+      try { window.scrollTo(0, document.documentElement.scrollHeight); } catch {}
+      await sleep(1200);
+      actions = await P.findActions();
+      if (!actions.next.length && !actions.submit.length) {
+        await settle(4000, 700);
+        actions = await P.findActions();
+      }
+      return actions;
+    }
+
     async function doHomework() {
+      const visited = new Set();
       for (let step = 0; step < 40; step += 1) {
         let run = await getRun();
         if (!run) return 'stop';
@@ -898,41 +985,84 @@
           runStatus('تمام، أكمل…', run);
         }
         await sleep(700);
-        const actions = await P.findActions();
-        if (actions.next.length && !actions.submit.length) {
-          runStatus('أنتقل للصفحة التالية…', run);
+        const signature = pageSignature(outcome.page);
+        let actions = await findPageActions();
+
+        // More pages in this homework: go next first (even if a finish button is also shown).
+        if (actions.next.length) {
+          if (visited.has(signature)) {
+            const choice = await waitForUser({ title: 'ضغطت «التالي» بس الصفحة ما تغيّرت', detail: 'غالبًا فيه سؤال لازم يتجاوب أو الموقع يبي شي ثاني. انتقل للصفحة اللي بعدها بنفسك ثم اضغط «كمّلت — تابع».', buttons: ['continue', 'skip', 'stop'] });
+            if (choice === 'stop') { await stopRun(); return 'stop'; }
+            if (choice === 'skip') return leaveHomework(false);
+            visited.clear();
+            await settle();
+            continue;
+          }
+          visited.add(signature);
+          runStatus(`أنتقل للصفحة التالية («${short(actions.next[0].label, 25)}»)…`, run);
           const before = location.href;
           await P.clickAction(actions.next[0]);
           await waitForChange(before, 10000);
           await settle();
           continue;
         }
+
+        // Some sites need «حفظ» before the finish button appears.
+        if (!actions.submit.length && actions.save?.length) {
+          runStatus(`أضغط «${short(actions.save[0].label, 25)}»…`, run);
+          await P.clickAction(actions.save[0]);
+          await settle(8000, 800);
+          actions = await findPageActions();
+        }
+
         if (actions.submit.length) {
+          const target = actions.submit[0];
           if (!S.settings.autoSubmit) {
-            const choice = await waitForUser({ title: 'جاهز للتسليم', detail: 'راجع الإجابات واضغط زر التسليم بنفسك، بعدها اضغط «كمّلت — تابع».', buttons: ['continue', 'stop'] });
+            const choice = await waitForUser({ title: `جاهز — اضغط «${short(target.label, 30)}» بنفسك`, detail: 'راجع الإجابات واضغط الزر، بعدها اضغط «كمّلت — تابع».', buttons: ['continue', 'stop'] });
             if (choice === 'stop') { await stopRun(); return 'stop'; }
             return leaveHomework(true);
           }
-          const go = await countdown(6);
+          const go = await countdown(6, short(target.label, 30));
           if (!(await getRun())) return 'stop';
           if (!go) {
             const choice = await waitForUser({ title: 'وقفت التسليم', detail: 'سلّم بنفسك إذا تبي، بعدها اضغط «كمّلت — تابع».', buttons: ['continue', 'stop'] });
             if (choice === 'stop') { await stopRun(); return 'stop'; }
             return leaveHomework(true);
           }
-          runStatus('أسلّم الواجب…', run);
-          await P.clickAction(actions.submit[0]);
+          runStatus(`أضغط «${short(target.label, 30)}»…`, run);
+          const before = location.href;
+          const pageText = () => { try { return P_LIB.hash(String(document.body.innerText || '').slice(0, 20000)); } catch { return ''; } };
+          const textBefore = pageText();
+          let confirmed = false;
+          await P.clickAction(target);
           for (let i = 0; i < 3; i += 1) {
             await sleep(1100);
             const after = await P.findActions();
             if (!after.confirm.length) break;
+            runStatus(`أأكّد («${short(after.confirm[0].label, 20)}»)…`, run);
             await P.clickAction(after.confirm[0]);
+            confirmed = true;
           }
           await settle(8000, 800);
+          const after = await P.findActions();
+          // Nothing happened at all: same address, same text, no dialog, button still there.
+          const stillThere = !confirmed && location.href === before && pageText() === textBefore &&
+            after.submit.some((entry) => entry.label === target.label);
+          if (stillThere) {
+            const choice = await waitForUser({ title: `ضغطت «${short(target.label, 30)}» بس ما تغيّر شي`, detail: 'ممكن فيه سؤال ناقص أو الموقع يبي تأكيد. كمّل بنفسك ثم اضغط «كمّلت — تابع».', buttons: ['continue', 'retry', 'skip', 'stop'] });
+            if (choice === 'stop') { await stopRun(); return 'stop'; }
+            if (choice === 'skip') return leaveHomework(false);
+            if (choice === 'retry') { visited.clear(); continue; }
+          }
           return leaveHomework(true);
         }
-        const choice = await waitForUser({ title: 'ما لقيت زر التسليم', detail: 'إذا الموقع يحفظ تلقائي أو يحتاج تسليم يدوي، سوّه بنفسك ثم اضغط «كمّلت — تابع».', buttons: ['continue', 'skip', 'stop'] });
+
+        const locked = (actions.disabled || []).filter((entry) => entry.kind === 'submit' || entry.kind === 'next');
+        const choice = await waitForUser(locked.length
+          ? { title: `زر «${short(locked[0].label, 30)}» موجود بس مقفّل`, detail: 'غالبًا فيه سؤال ما انحل أو ناقص. كمّله بنفسك واضغط الزر، بعدها «كمّلت — تابع».', buttons: ['continue', 'retry', 'skip', 'stop'] }
+          : { title: 'ما لقيت زر التسليم', detail: 'سلّم بنفسك ثم اضغط «كمّلت — تابع». واضغط «تقرير المشكلة» وأرسله عشان أضيف الزر.', buttons: ['continue', 'retry', 'skip', 'stop'] });
         if (choice === 'stop') { await stopRun(); return 'stop'; }
+        if (choice === 'retry') { visited.clear(); continue; }
         return leaveHomework(choice === 'continue');
       }
       return leaveHomework(false);
